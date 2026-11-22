@@ -24,7 +24,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Callable, Optional, TypedDict
-
+from module_A_tooling.config import DEFAULT_LICENSES, MAX_ROUNDS, run_dir
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ValidationError
 
@@ -151,7 +151,7 @@ def embed_text(text: str):
 class Modules:
     """One callable per module step; the signatures are the contracts in INTEGRATION.md.
     Defaults are the real entry points. Tests pass stubs."""
-    run_module_b: Callable = _entry("module_B_literature_kg.pipeline:run_module_b")
+    run_module_b: Callable = _entry("module_B_literature_kg.module_b:run_module_b")
     mine_gaps: Callable = _entry("module_C_hypothesis.hypothesizer:mine_gaps")
     hypothesise: Callable = _entry("module_C_hypothesis.hypothesizer:hypothesise")
     build_proposals: Callable = _entry("module_D_workflow_csp_rl.csp:build_proposals")

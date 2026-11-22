@@ -65,6 +65,8 @@ def run_file(name: str, run_id: str = DEFAULT_RUN_ID) -> Path:
     return run_dir(run_id) / RUN_FILES[name]
 
 
+
+
 # ------------------------------------------------------------------ outside services
 S2_BASE_URL = "https://api.semanticscholar.org/graph/v1"
 S2_API_KEY = os.environ.get("S2_API_KEY")                  # optional, gives better rate limits
@@ -247,7 +249,8 @@ B4_MODEL = "local"            # must be a key of LLM_MODELS
 B4_PROMPT_VERSION = "1"
 B4_MAX_PAIRS = 50
 
-
+MAX_ROUNDS = 3
+DEFAULT_LICENSES = ["mit", "apache-2.0", "cc-by-4.0"]
 # ------------------------------------------------------------------ manifest: which settings belong to which step
 STEP_SETTINGS: dict[str, list[str]] = {
     "b0_embed": ["EMBEDDING_MODEL", "EMBEDDING_REVISION", "EMBEDDING_INPUT", "EMBEDDING_MAX_SEQ_LENGTH"],
