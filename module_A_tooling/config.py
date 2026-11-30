@@ -15,6 +15,12 @@ import os
 from pathlib import Path
 from typing import Literal, get_args
 
+try:                                    # API keys may live in a .env file at the repo root (gitignored)
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+except ImportError:
+    pass
+
 # ------------------------------------------------------------------ folders and files
 ROOT_DIR = Path(__file__).resolve().parent
 CACHE_DB_PATH = ROOT_DIR / "cache.db"      # disposable SQLite notebook, gitignored
@@ -85,6 +91,10 @@ S2_TITLE_SEARCH_LIMIT = 5                  # candidates looked at when a seed is
 RETRY_MAX_ATTEMPTS = 3
 RETRY_BASE_SECONDS = 1.0
 RETRY_BACKOFF_FACTOR = 2.0
+# Semantic Scholar without an API key shares one public quota and answers HTTP 429 in bursts, without a
+# Retry-After header: wait longer before giving up (2, 4, 8, 16, 32 s ~ 1 minute). Set S2_API_KEY to avoid it.
+S2_RETRY_MAX_ATTEMPTS = 6
+S2_RETRY_BASE_SECONDS = 2.0
 
 # ------------------------------------------------------------------ cache (A1)
 # Seconds a cached answer stays valid. None = never expires.
@@ -224,13 +234,46 @@ CHARS_PER_TOKEN_ESTIMATE = 3.0     # to check that an input fits the context win
 LLM_MODELS: dict[str, dict] = {
     "local":      {"base_url": LOCAL_LLM_URL, "think": False, "model": "qwen3:8b", "temperature": 0.5, "seed": 0,
                    "max_tokens": 2500, "context_tokens": 8192, "structured_output": "json_schema"},
+    # context_tokens must not exceed the server's context: Ollama silently cuts longer prompts. install.sh starts
+    # Ollama with OLLAMA_CONTEXT_LENGTH=16384 (fits qwen3:8b + q8 KV cache in 8 GB VRAM). Bigger GPU: raise both.
     "local_long": {"base_url": LOCAL_LLM_URL, "think": False, "model": "qwen3:8b", "temperature": 0.5, "seed": 0,
-                   "max_tokens": 3000, "context_tokens": 32768, "structured_output": "json_schema"},
+                   "max_tokens": 3000, "context_tokens": 16384, "structured_output": "json_schema"},
+    # temperature 0: evidence labels and reviews must be repeatable (DESIGN F)
+    "local_strict": {"base_url": LOCAL_LLM_URL, "think": False, "model": "qwen3:8b", "temperature": 0.0, "seed": 0,
+                     "max_tokens": 1500, "context_tokens": 8192, "structured_output": "json_schema"},
 }
+
+# Hosted models (Groq, OpenAI-compatible). api_key_env names the environment variable holding the key.
+# PLACEHOLDER model name: check https://console.groq.com/docs/models for what is currently served. A model of a
+# different family than the local generator is preferred for the reviewer (DESIGN 2).
+GROQ_URL = "https://api.groq.com/openai/v1"
+LLM_MODELS["groq_large"] = {"base_url": GROQ_URL, "api_key_env": "GROQ_API_KEY", "model": "llama-3.3-70b-versatile",
+                            "temperature": 0.0, "seed": 0, "max_tokens": 2500, "context_tokens": 32768,
+                            "structured_output": "json_object"}
+
+# role -> model nickname (DESIGN 2, "Models by role"). Modules C, E and F ask for a ROLE, never a model,
+# so moving a role to another provider (e.g. Groq for the reviewer) is a one-line change here.
+LLM_ROLES: dict[str, str] = {
+    "experimenter": "local",            # E: experiment design text
+    "evidence_label": "local_strict",   # F.1: literature evidence labels
+    "reviewer": "local_strict",         # F.2: structured review
+    "hypothesis_agents": "local_long",  # C: researcher and critic agents (prompts carry the gap evidence)
+    "hypothesis_lead": "local_long",    # C: final synthesis per gap
+    "hypothesis_revise": "local_long",  # C: rewrite a hypothesis after a revise_hypothesis task
+}
+# Roles that need a bigger model move to Groq when GROQ_API_KEY is set (LAB_USE_GROQ=0 keeps everything local).
+# The experimenter always stays local.
+GROQ_ROLES: dict[str, str] = {"reviewer": "groq_large", "evidence_label": "groq_large",
+                              "hypothesis_agents": "groq_large", "hypothesis_lead": "groq_large",
+                              "hypothesis_revise": "groq_large"}
+USE_GROQ = bool(os.environ.get("GROQ_API_KEY")) and os.environ.get("LAB_USE_GROQ", "1") != "0"
+if USE_GROQ:
+    LLM_ROLES.update(GROQ_ROLES)
+LLM_RATE_LIMIT_MAX_WAIT_SECONDS = 60.0  # longest wait honoured from a Retry-After header (HTTP 429)
 
 B2B_PROMPT_VERSION = "1"
 B2B_MIN_ROUTED_CHARS = 1500        # below this a call gets the whole paper instead
-B2B_MAX_INPUT_CHARS = 40000        # per call. Use about 80000 for a 27B model
+B2B_MAX_INPUT_CHARS = 36000        # per call: 36000/3 + 3000 answer tokens fits local_long's 16384. Raise with the context
 REVIEW_MODEL_B2B = "local_long"    # skip if it already exists
 
 
@@ -249,8 +292,79 @@ B4_MODEL = "local"            # must be a key of LLM_MODELS
 B4_PROMPT_VERSION = "1"
 B4_MAX_PAIRS = 50
 
-MAX_ROUNDS = 3
-DEFAULT_LICENSES = ["mit", "apache-2.0", "cc-by-4.0"]
+# ------------------------------------------------------------------ C: hypothesis generation
+# LLM calls per run ~ C_MAX_GAPS * (C_N_AGENTS * C_K_ITERATIONS + 1). Defaults: 3 * (4 * 2 + 1) = 27 calls.
+C_MAX_GAPS_MINED = 50              # gaps kept by mine_gaps (cheap, rule-based)
+C_MAX_GAPS = 3                     # gaps developed into hypotheses by the agent discussion (expensive)
+C_N_AGENTS = 4                     # researcher + critic agents per gap (half are critics, at least 1)
+C_K_ITERATIONS = 2                 # discussion rounds per gap
+C_Z_HYPOTHESES = 3                 # hypotheses returned by hypothesise()
+C_SCORE_WEIGHTS = {"novelty": 0.30, "evidence_support": 0.30, "feasibility": 0.20, "llm_judge": 0.20}
+C_MAX_EVIDENCE_PAPERS = 8          # papers shown to the agents per gap
+C_MAX_ABSTRACT_CHARS = 600         # abstract cut in agent prompts
+C_VOCAB_SIZE = 25                  # KB method / dataset / metric names shown to the agents (most used first)
+C_PROMPT_VERSION = "1"
+
+# ------------------------------------------------------------------ D.2: CSP proposal construction
+NOVELTY_MAX_SIM = 0.85             # reject a hypothesis if its cosine to any KB paper is >= this
+MIN_METHOD_RELEVANCE = 0.3         # share of a method name's tokens that must appear in the hypothesis
+DEFAULT_DATASET_GPU_H = 1.0        # used when the catalog has no cost for a dataset
+METHOD_RUN_GPU_H = 0.5             # per method run (the method and the baseline each run once)
+LOWER_IS_BETTER = ["loss", "error", "perplexity", "latency", "wer", "cer", "mse", "mae", "rmse"]
+# Facts the KB does not hold, keyed by normalised dataset name (lower case, "-"/"_" -> space).
+# Datasets missing here have an unknown license. With EXPERIMENT_MODE "simulated" nothing is downloaded,
+# so an unknown license is accepted and reported as an assumption; real runs must fail closed.
+DATASET_CATALOG: dict[str, dict] = {
+    "truthfulqa": {"license": "apache-2.0", "gpu_hours": 1.0},
+    "hotpotqa": {"license": "cc-by-sa-4.0", "gpu_hours": 2.0},
+    "natural questions": {"license": "cc-by-sa-3.0", "gpu_hours": 3.0},
+    "triviaqa": {"license": "apache-2.0", "gpu_hours": 2.0},
+    "gsm8k": {"license": "mit", "gpu_hours": 1.0},
+    "mmlu": {"license": "mit", "gpu_hours": 2.0},
+    "squad": {"license": "cc-by-sa-4.0", "gpu_hours": 1.5},
+    "fever": {"license": "cc-by-sa-3.0", "gpu_hours": 2.0},
+    "strategyqa": {"license": "mit", "gpu_hours": 1.0},
+    "imagenet": {"license": "custom-noncommercial", "gpu_hours": 50.0},
+    "cifar 10": {"license": "mit", "gpu_hours": 1.0},
+    "glue": {"license": "cc-by-4.0", "gpu_hours": 2.0},
+}
+
+# ------------------------------------------------------------------ E: experimenter
+EXPERIMENT_MODE = "simulated"      # "real" needs A's sandbox and dataset gate (not built yet)
+MIN_SEEDS = 3                      # minimum seeds for any result used as evidence
+
+# ------------------------------------------------------------------ F: belief model
+REF_SEEDS = 3                      # experiment weight = min(1, n_seeds / REF_SEEDS)
+CI_WIDTH_MAX = 0.4                 # preliminary if the 90% CI is wider than this
+MIN_WEIGHT = 3.0                   # ... or if total evidence weight is below this
+C_REF = 1000                       # citation count that gives full citation reliability
+
+BELIEF_K_CLOSEST = 5               # literature candidates per hypothesis: supporting papers + this many closest KB papers
+
+# ------------------------------------------------------------------ orchestration (module_A_tooling/orchestrator.py)
+MAX_ROUNDS = 3                     # experiment -> review rounds before the report
+DEFAULT_LICENSES = ["mit", "apache-2.0", "cc-by-4.0", "cc-by-sa-4.0"]  # CLI default for Resources
+CHECKPOINT_DB = "checkpoints.db"   # LangGraph SQLite checkpointer, one per run folder (runs/<id>/)
+
+# ------------------------------------------------------------------ D.3: RL controller (LinUCB) and LabSim
+# Fixed cost of each action in run-budget units (Resources.run_budget, default 1.0). Used by the real loop and LabSim.
+ACTION_COSTS: dict[str, float] = {"run_experiment": 0.10, "add_baseline": 0.10, "ablation": 0.10,
+                                  "analyse_errors": 0.05, "read_paper": 0.02, "revise_hypothesis": 0.10,
+                                  "address_comment": 0.02}
+# r = review*d(review/10) + uncertainty*d(ci_width reduction) + validity*valid - cost*cost - time*1   (DESIGN D.3)
+RL_REWARD_WEIGHTS = {"review": 1.0, "uncertainty": 1.0, "validity": 0.1, "cost": 0.5, "time": 0.0}
+RL_ALPHA_TRAIN = 1.0               # LinUCB exploration while training on LabSim
+RL_ALPHA_DEPLOY = 0.3              # lower exploration in the real loop
+RL_ONLINE_UPDATE = True            # keep updating the frozen weights with real rewards (few steps, small effect)
+RL_EPISODES = 3000                 # LabSim training episodes
+RL_WEIGHTS_FILE = "linucb_weights.npz"   # in module_D_workflow_csp_rl/, written by train_rl.py
+LABSIM_P_CLOSE = 0.7               # LabSim: probability that an action closes the matching open task
+LABSIM_MAX_STEPS = 8               # LabSim: steps per episode (the real loop stops at MAX_ROUNDS)
+
+# ------------------------------------------------------------------ A: report
+REPORT_COMPILE_TIMEOUT_SECONDS = 120   # latexmk; on failure the .tex is kept
+BLOCKED_WORDS_PRELIMINARY = ["established", "proven", "proves", "confirmed", "confirms", "definitively",
+                             "conclusively", "demonstrates conclusively"]
 # ------------------------------------------------------------------ manifest: which settings belong to which step
 STEP_SETTINGS: dict[str, list[str]] = {
     "b0_embed": ["EMBEDDING_MODEL", "EMBEDDING_REVISION", "EMBEDDING_INPUT", "EMBEDDING_MAX_SEQ_LENGTH"],
@@ -382,7 +496,8 @@ def validate() -> None:
                 raise ValueError(f"STEP_SETTINGS[{step!r}] mentions unknown setting {name}")
     for nick, spec in LLM_MODELS.items():
         if not spec.get("base_url") or not spec.get("model") or set(spec) - {
-                "base_url", "model", "temperature", "seed", "max_tokens", "context_tokens", "structured_output","think"}:
+                "base_url", "model", "temperature", "seed", "max_tokens", "context_tokens", "structured_output", "think",
+                "api_key_env"}:
             raise ValueError(f"LLM_MODELS[{nick!r}] needs base_url and model, and may have temperature, seed, max_tokens, "
                              "context_tokens, structured_output")
         if spec.get("structured_output", "json_schema") not in ("json_schema", "json_object", "none"):
@@ -402,6 +517,25 @@ def validate() -> None:
         raise ValueError(f"B4_MODEL {B4_MODEL!r} is not a key of LLM_MODELS")
     if B4_MAX_PAIRS < 0:
         raise ValueError("B4_MAX_PAIRS must be >= 0")
+    for role, nick in LLM_ROLES.items():
+        if nick not in LLM_MODELS:
+            raise ValueError(f"LLM_ROLES[{role!r}] = {nick!r} is not a key of LLM_MODELS")
+    if C_N_AGENTS < 2 or C_K_ITERATIONS < 1 or C_Z_HYPOTHESES < 1 or C_MAX_GAPS < 1:
+        raise ValueError("need C_N_AGENTS >= 2 (a researcher and a critic), C_K_ITERATIONS, C_Z_HYPOTHESES, C_MAX_GAPS >= 1")
+    if set(C_SCORE_WEIGHTS) != {"novelty", "evidence_support", "feasibility", "llm_judge"} or \
+            any(w < 0 for w in C_SCORE_WEIGHTS.values()) or sum(C_SCORE_WEIGHTS.values()) <= 0:
+        raise ValueError("C_SCORE_WEIGHTS needs novelty, evidence_support, feasibility, llm_judge, non-negative, sum > 0")
+    if not 0.0 < NOVELTY_MAX_SIM <= 1.0 or not 0.0 <= MIN_METHOD_RELEVANCE <= 1.0:
+        raise ValueError("NOVELTY_MAX_SIM must be in (0, 1] and MIN_METHOD_RELEVANCE in [0, 1]")
+    if EXPERIMENT_MODE not in ("simulated", "real"):
+        raise ValueError("EXPERIMENT_MODE must be 'simulated' or 'real'")
+    if set(ACTION_COSTS) != {"read_paper", "run_experiment", "add_baseline", "ablation", "analyse_errors",
+                             "revise_hypothesis", "address_comment"} or any(c < 0 for c in ACTION_COSTS.values()):
+        raise ValueError("ACTION_COSTS needs one non-negative cost for each of the 7 RL actions")
+    if set(RL_REWARD_WEIGHTS) != {"review", "uncertainty", "validity", "cost", "time"}:
+        raise ValueError("RL_REWARD_WEIGHTS needs review, uncertainty, validity, cost, time")
+    if MIN_SEEDS < 2 or REF_SEEDS < 1 or MAX_ROUNDS < 1:
+        raise ValueError("MIN_SEEDS must be >= 2 (a t-interval needs 2 points); REF_SEEDS, MAX_ROUNDS >= 1")
 
 
 validate()

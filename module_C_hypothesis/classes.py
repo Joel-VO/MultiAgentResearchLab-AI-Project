@@ -1,146 +1,135 @@
-import json
-from typing import Any
-from typing import Literal
-from pydantic import BaseModel, Field
+"""Module C agent types: one ResearchAgent (researcher or critic) and the JSON forms its LLM fills.
+
+Every call goes through Module A's `llm_structured` (schema validation, retries, cache), using the
+roles "hypothesis_agents" and "hypothesis_lead" from config.LLM_ROLES.
+"""
 from dataclasses import dataclass, field
-from module_A_tooling.local_llm_inference import OllamaClient
+from typing import Literal, Optional
+
+from pydantic import BaseModel
+
+from module_A_tooling.config import C_PROMPT_VERSION
+from module_A_tooling.llm_client import LLMClient, llm_structured
+
+
+# --------------------------------------------------------------------------- what the LLM fills
+
+
+class CandidateDraft(BaseModel):
+    """One hypothesis as an agent writes it. IDs and the final score are added in code."""
+    statement: str
+    testable_prediction: str
+    rationale: str
+    supporting_paper_ids: list[str]
+    assumptions: list[str]
+    evidence_support: float        # 0-1: how well the evidence papers support it
+    feasibility: float             # 0-1: testable with the listed datasets/methods on a modest budget
+    llm_judge: float               # 0-1: the agent's overall judgement of its scientific value
+
+
+class Critique(BaseModel):
+    target: str                    # the hypothesis (or agent) being criticised
+    issue: str
+    suggestion: str
+
+
+class ResearcherTurn(BaseModel):
+    message: str
+    hypotheses: list[CandidateDraft]
+
+
+class CriticTurn(BaseModel):
+    message: str
+    critiques: list[Critique]
+
+
+class SynthesisOut(BaseModel):
+    hypotheses: list[CandidateDraft]
+
+
+# --------------------------------------------------------------------------- prompts
+
+
+COMMON_RULES = (
+    "Use ONLY the evidence papers given; cite them by their IDs (e.g. P3) and never invent IDs, "
+    "results or quotations. A gap in this small corpus does not prove global novelty. "
+    "Reply with one JSON object and nothing else."
+)
+
+RESEARCHER_SYSTEM = (
+    "You are {name}, a researcher in a multi-agent AI research lab. You propose specific, falsifiable "
+    "hypotheses that address a research gap, and you revise them when critics find problems. "
+    + COMMON_RULES
+)
+
+CRITIC_SYSTEM = (
+    "You are {name}, a critic in a multi-agent AI research lab. You challenge the hypotheses on the "
+    "table: is it already shown by one of the evidence papers (novelty)? Is a claim unsupported by the "
+    "evidence? Is the prediction untestable or vague? Are paper IDs used wrongly? Give at most 3 "
+    "critiques, each naming the hypothesis it targets. " + COMMON_RULES
+)
+
+LEAD_SYSTEM = (
+    "You are the synthesis lead of a multi-agent AI research lab. You read the whole discussion about one "
+    "research gap and return the strongest hypotheses, rewritten so that they answer the critiques. Drop "
+    "candidates with fatal flaws. Score llm_judge yourself. " + COMMON_RULES
+)
+
+RESEARCHER_TASK_FIRST = "Propose 1 or 2 hypotheses that address the gap."
+RESEARCHER_TASK_REVISE = ("Revise your hypotheses in reply to the critiques above: fix, defend or drop each. "
+                          "Return your current 1 or 2 best hypotheses.")
+CRITIC_TASK = "Critique the hypotheses proposed in this round."
+
+
+def render_discussion(messages: list[dict]) -> str:
+    """Discussion messages as short text lines (much shorter than JSON for the model to read)."""
+    lines = []
+    for m in messages:
+        lines.append(f"{m['agent']} ({m['role']}, round {m['round']}): {m['message']}")
+        for h in m.get("hypotheses", []):
+            lines.append(f"  - HYPOTHESIS: {h['statement']} | PREDICTION: {h['testable_prediction']} "
+                         f"| PAPERS: {', '.join(h['supporting_paper_ids']) or 'none'}")
+        for c in m.get("critiques", []):
+            lines.append(f"  - CRITIQUE of '{c['target']}': {c['issue']} -> {c['suggestion']}")
+    return "\n".join(lines) or "(nothing yet)"
+
+
+# --------------------------------------------------------------------------- the agent
 
 
 @dataclass
 class ResearchAgent:
-    """One independent agent identity, client, and private memory."""
+    """One agent identity with a private memory of its own earlier messages (per gap)."""
     name: str
-    role: str
-    objective: str
-    llm: OllamaClient
-    memory: list[dict[str, Any]] = field(default_factory=list)
+    role: Literal["researcher", "critic"]
+    memory: list[str] = field(default_factory=list)
 
-    def respond(
-        self,
-        *,
-        topic: str,
-        gap: dict,
-        evidence: list[dict],
-        shared_messages: list[dict],
-        round_no: int,
-        phase: str,
-    ) -> dict:
-
-        def safe_json(raw: str) -> dict:
-            """Parse JSON returned by Ollama, tolerating a surrounding code fence."""
-            if not isinstance(raw, str):
-                raise ValueError("LLM response was not text")
-            text = raw.strip()
-            if text.startswith("```"):
-                lines = text.splitlines()
-                if lines and lines[0].startswith("```"):
-                    lines = lines[1:]
-                if lines and lines[-1].strip() == "```":
-                    lines = lines[:-1]
-                text = "\n".join(lines).strip()
-            start, end = text.find("{"), text.rfind("}")
-            if start < 0 or end < start:
-                raise ValueError("LLM response did not contain a JSON object")
-            parsed = json.loads(text[start:end + 1])
-            if not isinstance(parsed, dict):
-                raise ValueError("LLM JSON response must be an object")
-            return parsed
-
-        prompt = {
-            "topic": topic,
-            "gap": gap,
-            "evidence": evidence,
-            "round": round_no,
-            "phase": phase,
-            "agent": {"name": self.name, "role": self.role,
-                      "objective": self.objective},
-            "private_memory": self.memory[-12:],
-            "shared_discussion": shared_messages[-40:],
-            "rules": [
-                "Act only in your assigned role and phase.",
-                "Address specific earlier messages by agent name when relevant.",
-                "Use only supplied evidence for claims about papers.",
-                "Never invent paper IDs, findings, quotations, or citations.",
-                "Clearly distinguish evidence, interpretation, and assumptions.",
-                "A corpus gap does not prove global novelty.",
-                "For critique phase, focus on critiques; do not introduce unrelated hypotheses.",
-                "For revision phase, explicitly respond to critiques and revise, defend, or reject candidates.",
-                "Return valid JSON only, with no Markdown fences.",
-            ],
-            "required_json": {
-                "message": "A concise message to the team",
-                "addressed_agents": ["agent names being addressed"],
-                "critiques": [
-                    {"target": "candidate statement or agent",
-                        "issue": "problem", "suggestion": "how to address it"}
-                ],
-                "hypotheses": [
-                    {
-                        "statement": "falsifiable claim",
-                        "testable_prediction": "observable result that could falsify the claim",
-                        "rationale": "evidence-based rationale",
-                        "supporting_paper_ids": [],
-                        "assumptions": [],
-                        "score_parts": {
-                            "evidence_support": 0.0,
-                            "feasibility": 0.0,
-                            "llm_judge": 0.0,
-                        },
-                    }
-                ],
-            },
-        }
-        raw = self.llm.generate(
-            user_prompt=json.dumps(prompt, ensure_ascii=False, default=str),
-            system_prompt=(
-                f"You are {self.name}, the {self.role}. {self.objective} "
-                "You are an independent scientific agent communicating through a shared discussion. "
-                "Be skeptical, specific, and evidence-bound. Return only valid JSON."
-            ),
-            temperature=0,
-        )
-        result = safe_json(raw)
-        if not isinstance(result, dict):
-            raise ValueError("Agent response must be a JSON object")
-        message = {
-            "round": round_no,
-            "phase": phase,
-            "agent": self.name,
-            "role": self.role,
-            "message": str(result.get("message", "")).strip(),
-            "addressed_agents": result.get("addressed_agents", []),
-            "critiques": result.get("critiques", []),
-            "hypotheses": result.get("hypotheses", []),
-        }
-        self.memory.append(message)
+    def respond(self, *, context: str, discussion: list[dict], round_no: int,
+                client: Optional[LLMClient] = None) -> dict:
+        """One turn. Returns a discussion message dict; raises LLMError if the model keeps failing."""
+        if self.role == "researcher":
+            system, schema = RESEARCHER_SYSTEM, ResearcherTurn
+            task = RESEARCHER_TASK_FIRST if round_no == 1 else RESEARCHER_TASK_REVISE
+        else:
+            system, schema, task = CRITIC_SYSTEM, CriticTurn, CRITIC_TASK
+        memory = "\n".join(f"- {m}" for m in self.memory[-3:]) or "(none)"
+        prompt = (f"{context}\n\nYOUR EARLIER MESSAGES:\n{memory}\n\n"
+                  f"DISCUSSION SO FAR:\n{render_discussion(discussion)}\n\n"
+                  f"ROUND {round_no}. YOUR TASK: {task}")
+        out = llm_structured(system.format(name=self.name), prompt, schema, role="hypothesis_agents",
+                             client=client, version=C_PROMPT_VERSION)
+        message = {"round": round_no, "agent": self.name, "role": self.role, "message": out.message.strip()}
+        if isinstance(out, ResearcherTurn):
+            message["hypotheses"] = [h.model_dump() for h in out.hypotheses]
+        else:
+            message["critiques"] = [c.model_dump() for c in out.critiques]
+        self.memory.append(message["message"])
         return message
 
 
-class Gap(BaseModel):
-    id: str
-    source: Literal["sparse_region",
-                    "missing_combination", "conflict", "future_work"]
-    description: str
-    paper_ids: list[str] = Field(default_factory=list)
-
-
-class Hypothesis(BaseModel):
-    id: str
-    gap_ids: list[str] = Field(default_factory=list)
-    statement: str
-    testable_prediction: str
-    rationale: str
-    supporting_paper_ids: list[str] = Field(default_factory=list)
-    assumptions: list[str] = Field(default_factory=list)
-    # novelty, evidence_support, feasibility, llm_judge
-    score_parts: dict[str, float] = Field(default_factory=dict)
-    score: float
-    status: Literal["candidate", "selected", "rejected", "revised"]
-
-
-# Dummy classes of module B
-
-class ResearchRequest:
-    topic: str
-    seed_papers: list[str]  # DOI, arXiv ID, or title
-    # TODO: budget: Budget  # max_papers, max_depth, fanout_per_node
+def synthesise(context: str, discussion: list[dict], z: int, client: Optional[LLMClient] = None) -> SynthesisOut:
+    """The lead's final call for one gap."""
+    prompt = (f"{context}\n\nFULL DISCUSSION:\n{render_discussion(discussion)}\n\n"
+              f"YOUR TASK: return at most {z} hypotheses for this gap.")
+    return llm_structured(LEAD_SYSTEM, prompt, SynthesisOut, role="hypothesis_lead",
+                          client=client, version=C_PROMPT_VERSION)

@@ -1,20 +1,19 @@
 import json
+import os
 import re
+import threading
 import time
+from collections import defaultdict
 from dataclasses import dataclass
-from typing import Callable, Optional, Type
+from typing import Callable, Optional, Type, TypeVar
 
 import requests
 from pydantic import BaseModel
 
-try: # only OllamaClient needs this, B2 works without it
-    import ollama
-except ImportError:
-    ollama = None
-
 from module_A_tooling.cache import Cache, get_default_cache, hash_text, make_key
-from module_A_tooling.config import (CHARS_PER_TOKEN_ESTIMATE, LLM_MAX_ATTEMPTS, LLM_MODELS,
-                                     LLM_TIMEOUT_SECONDS, RETRY_BACKOFF_FACTOR, RETRY_BASE_SECONDS)
+from module_A_tooling.config import (CHARS_PER_TOKEN_ESTIMATE, LLM_MAX_ATTEMPTS, LLM_MODELS, LLM_ROLES,
+                                     LLM_RATE_LIMIT_MAX_WAIT_SECONDS, LLM_TIMEOUT_SECONDS,
+                                     RETRY_BACKOFF_FACTOR, RETRY_BASE_SECONDS)
 
 _MISSING = object() # means "not in the cache"
 
@@ -32,6 +31,12 @@ class LLMTruncated(LLMError):
 
 class LLMInputTooLong(LLMError):
     """The question does not fit into the model's context window."""
+
+class RateLimited(RuntimeError):
+    """HTTP 429: the server is busy or the quota is used up. Worth a retry after `retry_after` seconds."""
+    def __init__(self, retry_after: Optional[float]):
+        super().__init__(f"HTTP 429 (retry after {retry_after}s)")
+        self.retry_after = retry_after
 
 
 # ---------------------------------------------------------------- result
@@ -51,12 +56,15 @@ class LLMResult:
 
 class LocalServer:
     """
-    Sends ONE chat request to an OpenAI-compatible local server (Ollama, vLLM, LM Studio ...).
+    Sends ONE chat request to an OpenAI-compatible server: local (Ollama, vLLM, LM Studio ...) or hosted
+    (Groq). A spec with "api_key_env" sends that environment variable as a Bearer token.
     Returns (text, input tokens, output tokens).
     """
     def __init__(self,
+                session = None, # anything with .post(url, json=, timeout=); tests pass a fake
                 timeout:float = LLM_TIMEOUT_SECONDS
                 ):
+        self.session = session if session is not None else requests.Session()
         self.timeout = timeout
 
     def __call__(self, spec:dict, system:str, prompt:str, schema:Optional[dict]):
@@ -79,18 +87,27 @@ class LocalServer:
             body["response_format"] = {"type": "json_object"}
 
         url = spec["base_url"].rstrip("/") + "/chat/completions"
+        extra = {}
+        if spec.get("api_key_env"):
+            key = os.environ.get(spec["api_key_env"])
+            if not key:
+                raise LLMConfigError(f"{spec['model']} needs the environment variable {spec['api_key_env']}")
+            extra["headers"] = {"Authorization": f"Bearer {key}"}
         try:
-            resp = requests.post(url, json=body, timeout=self.timeout)
+            resp = self.session.post(url, json=body, timeout=self.timeout, **extra)
         except requests.ConnectionError as exc:
-            raise LLMConfigError(f"cannot reach the local LLM server at {spec['base_url']}: is it running?") from exc
+            raise LLMConfigError(f"cannot reach the LLM server at {spec['base_url']}: is it running?") from exc
 
         if resp.status_code >= 400:
             detail = (resp.text or "")[:300]
+            if resp.status_code == 429:
+                retry_after = str((getattr(resp, "headers", None) or {}).get("retry-after", "")).strip()
+                raise RateLimited(float(retry_after) if retry_after.replace(".", "", 1).isdigit() else None)
             if "context" in detail.lower():
                 raise LLMInputTooLong(f"the server says the input is too long: {detail}")
             if resp.status_code in (400, 401, 403, 404, 422):
-                raise LLMConfigError(f"the local server refused the request (HTTP {resp.status_code}): {detail}")
-            raise RuntimeError(f"HTTP {resp.status_code}") # 429 / 5xx: busy, worth a retry
+                raise LLMConfigError(f"the LLM server refused the request (HTTP {resp.status_code}): {detail}")
+            raise RuntimeError(f"HTTP {resp.status_code}") # 5xx: busy, worth a retry
 
         data = resp.json()
         choice = data["choices"][0]
@@ -158,6 +175,10 @@ class LLMClient:
             ):
         spec = self.spec(model)
         json_schema = schema.model_json_schema()
+        if spec.get("structured_output", "json_schema") != "json_schema":
+            # the server does not enforce the form (json_object / none), so the model must read it
+            system = (f"{system}\n\nReply with ONLY one JSON object that matches this JSON schema:\n"
+                      f"{json.dumps(json_schema, separators=(',', ':'))}")
 
         # 1. cache: the key holds everything the answer depends on
         key = make_key(f"llm.{role}",
@@ -167,6 +188,7 @@ class LLMClient:
                        model=spec["model"], revision=version)
         hit = self.cache.get(key, _MISSING)
         if hit is not _MISSING:
+            _record_usage(role, model, 0, 0, 0.0, cached=True)
             return LLMResult(hit["data"], model, hit["input_tokens"], hit["output_tokens"],
                              hit["seconds"], True, hit["attempts"])
 
@@ -188,6 +210,10 @@ class LLMClient:
                 text, t_in, t_out = self.provider(spec, system, prompt + feedback, json_schema)
             except (LLMConfigError, LLMError):
                 raise
+            except RateLimited as exc: # 429: wait as long as the server asks (capped)
+                last_error = exc
+                if exc.retry_after is not None:
+                    wait = max(wait, min(exc.retry_after, LLM_RATE_LIMIT_MAX_WAIT_SECONDS))
             except Exception as exc: # timeout or busy server
                 last_error = exc
             else:
@@ -204,81 +230,66 @@ class LLMClient:
                     seconds = round(time.monotonic() - started, 3)
                     self.cache.set(key, {"data": data, "input_tokens": tokens_in, "output_tokens": tokens_out,
                                          "seconds": seconds, "attempts": attempt}, kind="llm")
+                    _record_usage(role, model, tokens_in, tokens_out, seconds, cached=False)
                     return LLMResult(data, model, tokens_in, tokens_out, seconds, False, attempt)
             if attempt < self.max_attempts and wait > 0:
                 self.sleep(wait)
         raise LLMError(f"{model}: failed after {self.max_attempts} attempts: {type(last_error).__name__}: {str(last_error)[:300]}")
 
 
-# ---------------------------------------------------------------- OllamaClient (copied from local_llm_inference.py, nothing removed)
+# ---------------------------------------------------------------- usage log (cost accounting for the report)
 
-DEFAULT_HOST = "http://localhost:11434" # this is the standard host path, change as needed.
-DEFAULT_MODEL = "qwen3:8b" #  "default model"
-DEFAULT_TIMEOUT = 120 # timeout in seconds
-DEFAULT_THINK = True
-class OllamaClient:
+_usage_lock = threading.Lock()
+_usage: dict[tuple[str, str], dict] = defaultdict(lambda: {"calls": 0, "cached": 0, "input_tokens": 0,
+                                                            "output_tokens": 0, "seconds": 0.0})
+
+
+def _record_usage(role: str, model: str, t_in: int, t_out: int, seconds: float, cached: bool) -> None:
+    with _usage_lock:
+        u = _usage[(role, model)]
+        u["calls"] += 1
+        u["cached"] += int(cached)
+        u["input_tokens"] += t_in
+        u["output_tokens"] += t_out
+        u["seconds"] += seconds
+
+
+def usage_summary() -> list[dict]:
+    """One row per (role, model nickname) since the process started (or reset_usage())."""
+    with _usage_lock:
+        return [{"role": r, "model": m, **dict(u)} for (r, m), u in sorted(_usage.items())]
+
+
+def reset_usage() -> None:
+    with _usage_lock:
+        _usage.clear()
+
+
+# ---------------------------------------------------------------- role-based entry point (Modules C, E, F)
+
+M = TypeVar("M", bound=BaseModel)
+_default_client: Optional[LLMClient] = None
+
+
+def default_client() -> LLMClient:
+    """One shared LLMClient (shared cache) for the whole process."""
+    global _default_client
+    if _default_client is None:
+        _default_client = LLMClient()
+    return _default_client
+
+
+def llm_structured(system: str, prompt: str, schema: Type[M], *, role: str,
+                   client: Optional[LLMClient] = None, version: str = "1") -> M:
+    """Ask the model that config.LLM_ROLES assigns to `role` and return a validated `schema` instance.
+
+    Every LLM call outside Module B goes through here (DESIGN 2: schema validation, retries, cache).
+    Raises LLMError when this one question keeps failing (callers fall back), and LLMConfigError
+    when the server or model is not usable (the run should stop).
     """
-    A client interface that connects the ollama server to the code.
-    """
-    def __init__(self, 
-                model:str = DEFAULT_MODEL,
-                host:str = DEFAULT_HOST,
-                timeout:int = DEFAULT_TIMEOUT,
-                think:bool = DEFAULT_THINK
-                ):
-        self.model = model
-        self.think = think
-        self.client = ollama.Client(host=host, timeout=timeout)
-    
-    def generate(self, 
-                user_prompt:str, # pass in the user prompt containing details of the hypothesis + paper details
-                system_prompt:Optional[str] = None, # None is fine but make edits else it'll not work well
-                **options
-                ):
-        """
-        Returns the generated output in a single pass once complete.
-        """
-        response = self.client.generate(
-            model=self.model, 
-            prompt=user_prompt, 
-            system=system_prompt,
-            think=self.think,
-            options=options
-        )
-        return response["response"] 
+    nickname = LLM_ROLES.get(role)
+    if nickname is None:
+        raise LLMConfigError(f"unknown LLM role {role!r}; known: {sorted(LLM_ROLES)} (config.LLM_ROLES)")
+    result = (client or default_client()).call(role, system, prompt, schema, model=nickname, version=version)
+    return schema.model_validate(result.data)
 
-    def stream(self, 
-                user_prompt:str,
-                system_prompt:Optional[str] = None,
-                **options
-                ):
-        """
-        Returns the generated output in a stream. Exactly the same as generate
-        """
-        for chunk in self.client.generate(model=self.model, 
-                                          prompt=user_prompt, 
-                                          system=system_prompt, 
-                                          options=options,
-                                          think=self.think,
-                                          stream=True):
-            yield chunk["response"]
-
-    def chat(self, messages, **options):
-        response = self.client.generate(
-                    model=self.model, 
-                    messages=messages,
-                    think=self.think, 
-                    options=options
-                )
-        """
-        Returns the generated output in message format, ie with LLM and user turns. 
-        Makes it easy for role identification.
-        """
-        return response["messages"]["content"] 
-
-# if __name__  == "__main__": # for debugging purposes only.
-#     client = OllamaClient()
-#     print(client.generate("Why is the meaning of life 42?"))
-    # for chunk in client.stream("Why is the meaning of life 42?"):
-    #     print(chunk, end="", flush=True)
-    # print()

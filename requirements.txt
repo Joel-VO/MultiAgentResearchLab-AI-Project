@@ -20,6 +20,8 @@ sentence-transformers
 requests
 arxiv
 pymupdf
+beautifulsoup4   # ar5iv HTML full text (B0)
+lxml
 openreview-py
 
 # KB, belief model, RL
@@ -33,6 +35,10 @@ python-constraint
 # Sandbox and datasets
 docker
 datasets
+
+# Report and UI
+jinja2
+streamlit
 
 # Config and tests
 python-dotenv

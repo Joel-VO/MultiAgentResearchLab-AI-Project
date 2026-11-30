@@ -1,6 +1,6 @@
 import copy
 import pytest
-from schemas import Task
+from module_A_tooling.schemas import Task
 from module_D_workflow_csp_rl.tracker import (
     ready_tasks, refresh_tasks, start_task, finish_task, requeue_task,
     allowed_actions, eligible_tasks_for_action, reopen_tasks, route_task,

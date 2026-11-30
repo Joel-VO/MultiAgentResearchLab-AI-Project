@@ -1,0 +1,36 @@
+{
+  "episodes": 3000,
+  "eval_scenarios": 600,
+  "results": {
+    "linucb": {
+      "mean_reward": 0.8382956130106425,
+      "mean_cost": 0.4243333333333334,
+      "direction_correct": 0.8933333333333333,
+      "mean_steps": 7.743333333333333
+    },
+    "cheapest_first": {
+      "mean_reward": 0.703775225671891,
+      "mean_cost": 0.4038,
+      "direction_correct": 0.905,
+      "mean_steps": 7.763333333333334
+    },
+    "reviewer_order": {
+      "mean_reward": 0.700242010220946,
+      "mean_cost": 0.6368666666666667,
+      "direction_correct": 0.865,
+      "mean_steps": 7.485
+    },
+    "largest_gain": {
+      "mean_reward": 0.7248355416507676,
+      "mean_cost": 0.6620833333333334,
+      "direction_correct": 0.905,
+      "mean_steps": 7.511666666666667
+    },
+    "random": {
+      "mean_reward": 0.7004678703730498,
+      "mean_cost": 0.5405666666666668,
+      "direction_correct": 0.8883333333333333,
+      "mean_steps": 7.63
+    }
+  }
+}

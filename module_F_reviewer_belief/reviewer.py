@@ -5,13 +5,13 @@ Writes a structured Review of a proposal, its experiment results and the current
 (DESIGN.md Module F.2). The reviewer model fills a draft; IDs are assigned in code. If the
 model fails, a rule-based review is returned instead so the loop never stops here.
 """
-from typing import Literal, Optional
+import re
+from typing import Iterable, Literal, Optional
 
 from pydantic import BaseModel
 
-from config import LLM_RETRIES, REVIEWER_MODEL
-from module_A_tooling.local_llm_inference import OllamaClient, llm_structured
-from module_A_tooling.schemas import (BeliefState, ExperimentResult, Hypothesis, Proposal, Review,
+from module_A_tooling.llm_client import LLMClient, llm_structured
+from module_A_tooling.schemas import (BeliefState, ExperimentResult, Hypothesis, LedgerEntry, Proposal, Review,
                                       RevisionTask)
 from module_F_reviewer_belief.belief import paired_interval
 
@@ -45,8 +45,9 @@ class ReviewDraft(BaseModel):
 REVIEW_SYSTEM = (
     "You are a strict but fair peer reviewer in an AI research lab. Review the proposal and the "
     "experiment results listed. Give 2-3 strengths and 2-3 weaknesses. Each weakness says why it "
-    "matters and refers to a listed experiment ID (e.g. E1) or starts with 'Assumption:'. Never "
-    "mention experiments that are not listed. The belief line is the lab's own Bayesian estimate "
+    "matters and refers to a listed experiment ID (e.g. E1) or ledger entry ID (e.g. L-EV-H1:P4), or "
+    "starts with 'Assumption:'. Never mention experiments or entries that are not listed. The belief "
+    "line is the lab's own Bayesian estimate "
     "that the hypothesis holds; use it, do not criticise it.\n"
     "closed_task_ids: IDs of open tasks that the listed results now address.\n"
     "new_tasks: at most 3, only for problems not covered by an open task. Task types: "
@@ -58,8 +59,12 @@ REVIEW_SYSTEM = (
 )
 
 
+MAX_LEDGER_LINES = 15
+
+
 def summarise(hypothesis: Hypothesis, proposal: Proposal, results: list[ExperimentResult],
-              belief: BeliefState, open_tasks: list[RevisionTask]) -> str:
+              belief: BeliefState, open_tasks: list[RevisionTask],
+              ledger: Iterable[LedgerEntry] = ()) -> str:
     """Compact text the reviewer model reads. Numbers are pre-computed so the model doesn't do maths."""
     lines = [
         f"Hypothesis {hypothesis.id}: {hypothesis.statement}",
@@ -81,10 +86,16 @@ def summarise(hypothesis: Hypothesis, proposal: Proposal, results: list[Experime
                  f"{'PRELIMINARY' if belief.preliminary else 'not preliminary'}.")
     lines.append("Open tasks:" if open_tasks else "Open tasks: none")
     lines += [f"- {t.id} [{t.type}, {t.severity}] {t.text}" for t in open_tasks]
+    entries = [e for e in ledger if not re.match(r"L-E\d+$|L-belief-", e.id)][-MAX_LEDGER_LINES:]
+    if entries:                       # experiments and belief are listed above already
+        lines.append("Ledger (evidence and claims on record):")
+        lines += [f"- {e.id} [{e.tag}] {e.claim}" for e in entries]
     return "\n".join(lines)
 
 
 def _next_task_id(open_tasks: list[RevisionTask], used: set[str]) -> str:
+    """Lowest free T<n>. `used` must hold every task ID issued so far in the run (open AND closed),
+    otherwise a closed T1 could be issued again; it is updated in place."""
     n = 1
     while f"T{n}" in used or any(t.id == f"T{n}" for t in open_tasks):
         n += 1
@@ -99,11 +110,12 @@ def addressed_task_ids(results: list[ExperimentResult], open_tasks: list[Revisio
 
 
 def fallback_review(hypothesis: Hypothesis, results: list[ExperimentResult], belief: BeliefState,
-                    open_tasks: list[RevisionTask], review_id: str) -> Review:
+                    open_tasks: list[RevisionTask], review_id: str,
+                    used_task_ids: Iterable[str] = ()) -> Review:
     """Rule-based review used when the LLM is unavailable or keeps returning invalid output."""
     ok = [r for r in results if r.status == "ok"]
     failed = [r for r in results if r.status == "failed"]
-    used: set[str] = set()
+    used: set[str] = set(used_task_ids)
     tasks, weaknesses = [], []
     if failed:
         weaknesses.append(f"Run {failed[-1].id} failed ({failed[-1].error}); its result is not evidence.")
@@ -128,8 +140,10 @@ def review(hypothesis: Hypothesis,
            results: list[ExperimentResult],
            belief: BeliefState,
            open_tasks: Optional[list[RevisionTask]] = None,
-           client: Optional[OllamaClient] = None,
-           review_id: str = "R1") -> Review:
+           client: Optional[LLMClient] = None,
+           review_id: str = "R1",
+           used_task_ids: Iterable[str] = (),
+           ledger: Iterable[LedgerEntry] = ()) -> Review:
     """
     Reviews a proposal and its results.
 
@@ -138,20 +152,21 @@ def review(hypothesis: Hypothesis,
         results: all ExperimentResults for this proposal so far.
         belief: current BeliefState of the hypothesis.
         open_tasks: RevisionTasks from earlier reviews that are not closed yet.
-        client: Ollama client; created with reasoning disabled if not given.
+        client: Module A LLMClient (role "reviewer"); the shared one if not given.
         review_id: ID for this review, e.g. "R1".
+        used_task_ids: every revision-task ID issued earlier in the run, closed ones included,
+            so new tasks never reuse an ID.
+        ledger: the ledger excerpt for this hypothesis (DESIGN F.2 input); weaknesses may cite its IDs.
     """
     open_tasks = open_tasks or []
-    client = client or OllamaClient(model=REVIEWER_MODEL, think=False)
-    prompt = summarise(hypothesis, proposal, results, belief, open_tasks)
+    prompt = summarise(hypothesis, proposal, results, belief, open_tasks, list(ledger))
     try:
-        draft = llm_structured(prompt, ReviewDraft, client, system=REVIEW_SYSTEM,
-                               retries=LLM_RETRIES, temperature=0, num_predict=1024)
-    except Exception as e:
+        draft = llm_structured(REVIEW_SYSTEM, prompt, ReviewDraft, role="reviewer", client=client)
+    except Exception as e:                      # DESIGN F.2: the loop never stops at the reviewer
         print(f"[Module F] reviewer LLM failed ({type(e).__name__}), using rule-based review.")
-        return fallback_review(hypothesis, results, belief, open_tasks, review_id)
+        return fallback_review(hypothesis, results, belief, open_tasks, review_id, used_task_ids)
 
-    used: set[str] = set()
+    used: set[str] = set(used_task_ids)
     open_ids = {t.id for t in open_tasks}
     closed = {i for i in draft.closed_task_ids if i in open_ids} | addressed_task_ids(results, open_tasks)
     new_tasks = [RevisionTask(id=_next_task_id(open_tasks, used), text=t.text, type=t.type,

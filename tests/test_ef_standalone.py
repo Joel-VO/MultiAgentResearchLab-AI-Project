@@ -1,11 +1,10 @@
-# Live demo of Modules E and F on the DESIGN.md Section 7 example. Needs Ollama running
-# with the models in config.py (reasoning is disabled, so each call takes a few seconds).
+# Live demo of Modules E and F on the DESIGN.md Section 7 example. Needs Ollama running with the
+# models that config.LLM_ROLES assigns to "experimenter", "evidence_label" and "reviewer".
 # Run from the root directory: "python3 -m tests.test_ef_standalone"
 
 import time
 
-from config import GENERATOR_MODEL, REVIEWER_MODEL
-from module_A_tooling.local_llm_inference import OllamaClient
+from module_A_tooling.config import LLM_ROLES
 from module_A_tooling.schemas import BeliefState, Evidence, Review, RevisionTask
 from module_E_experimenter.runner import SimParams, run_experiment
 from module_E_experimenter.samples import (HYPOTHESIS, PAPER_REVIEWS, PAPERS, PROPOSAL,
@@ -46,8 +45,8 @@ def show_review(rv: Review):
 
 def demo():
     t_start = time.time()
-    generator = OllamaClient(model=GENERATOR_MODEL, think=False)
-    reviewer = OllamaClient(model=REVIEWER_MODEL, think=False)
+    generator = reviewer = None          # the shared Module A client; the role picks the model
+    print(f"Models by role: {LLM_ROLES}")
     print(f"Hypothesis {HYPOTHESIS.id}: {HYPOTHESIS.statement}")
     print(f"Proposal {PROPOSAL.id}: {PROPOSAL.method} vs {PROPOSAL.baselines} on {PROPOSAL.dataset}, "
           f"metric {PROPOSAL.metric}")

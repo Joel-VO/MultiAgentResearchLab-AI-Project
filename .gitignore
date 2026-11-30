@@ -22,3 +22,10 @@ module_A_tooling/runs/
 *.db
 *.db-shm
 *.db-wal
+
+# Downloaded seed PDFs and datasets (config.PDF_CACHE_DIR, DATASETS_DIR)
+module_A_tooling/pdf_cache/
+module_A_tooling/datasets/
+
+# Streamlit local settings
+.streamlit/secrets.toml

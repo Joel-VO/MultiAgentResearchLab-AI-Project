@@ -2,9 +2,8 @@
 
 Input : Hypothesis, a KB (anything with .graph and .closest_to_text, i.e. the object
         returned by module_B_literature_kg.interface.open_kb), Resources.
-Output: always a schemas.Proposal. A rejected hypothesis comes back as
-        Proposal(status="rejected", rejection_reasons=[...]) so it can be stored in
-        LabState.proposals and sent back to Module C.
+Output: a Proposal, or a ProposalRejection(hypothesis_id, reasons) (DESIGN 10, D.2), which the
+        orchestrator keeps in LabState.rejections so the reasons can go back to Module C.
 
 Variables: dataset, metric, method, baseline.   Domains: KB concept-layer nodes.
 Solver   : unary domain pruning, then backtracking with value ordering (best first).
@@ -15,22 +14,19 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from schemas import ConstraintReport, Hypothesis, Proposal, Resources
+from module_A_tooling.config import (DATASET_CATALOG, DEFAULT_DATASET_GPU_H, LOWER_IS_BETTER,
+                                     METHOD_RUN_GPU_H, MIN_METHOD_RELEVANCE, MIN_SEEDS, NOVELTY_MAX_SIM)
+from module_A_tooling.schemas import (ConstraintReport, Hypothesis, Proposal, ProposalRejection,
+                                      Resources)
 
-# ---- tunables (move to config when the team has one) -----------------------
-NOVELTY_MAX_SIM = 0.85        # reject if cosine to any KB paper >= this
-MIN_METHOD_RELEVANCE = 0.3    # fraction of a method's name tokens found in the hypothesis
-MIN_SEEDS = 3
-DEFAULT_DATASET_GPU_H = 1.0   # used only when the catalog has no cost for a dataset
-METHOD_RUN_GPU_H = 0.5        # per method run (the method and the baseline each run once)
-LOWER_IS_BETTER = {"loss", "error", "perplexity", "latency", "wer", "cer", "mse", "mae", "rmse"}
+UNKNOWN_LICENSE = "unknown"
 
 
 @dataclass
 class DatasetInfo:
     """Facts the KB does not hold. Pass a {normalised dataset name: DatasetInfo} catalog.
     Datasets missing from the catalog get license 'unknown' and therefore fail closed."""
-    license: str = "unknown"
+    license: str = UNKNOWN_LICENSE
     gpu_hours: float = DEFAULT_DATASET_GPU_H
     sensitive: bool = False        # personal data etc.
     ethics_approved: bool = False  # True once the sensitive use has been cleared
@@ -39,6 +35,16 @@ class DatasetInfo:
 # ---- helpers ----------------------------------------------------------------
 def _tokens(s: str) -> set[str]:
     return set(re.sub(r"[^a-z0-9]+", " ", s.lower()).split())
+
+
+def catalog_key(name: str) -> str:
+    """Catalog key of a dataset name: lower case, '-', '_' and '/' as spaces ("TruthfulQA" -> "truthfulqa")."""
+    return " ".join(re.sub(r"[_/\-]+", " ", name.lower()).split())
+
+
+def default_catalog() -> dict[str, DatasetInfo]:
+    """config.DATASET_CATALOG as DatasetInfo objects."""
+    return {catalog_key(k): DatasetInfo(**v) for k, v in DATASET_CATALOG.items()}
 
 
 def relevance(name: str, text: str) -> float:
@@ -106,14 +112,17 @@ def _solve(domains: dict[str, list[str]], constraints: list[Constraint],
 
 # ---- main entry --------------------------------------------------------------
 def build_proposal(hyp: Hypothesis, kb, resources: Resources,
-                   catalog: Optional[dict[str, DatasetInfo]] = None) -> Proposal:
-    catalog = catalog or {}
+                   catalog: Optional[dict[str, DatasetInfo]] = None,
+                   allow_unknown_license: bool = False) -> Proposal | ProposalRejection:
+    """catalog: {catalog_key(dataset name): DatasetInfo}. Datasets missing from it have license
+    'unknown', which fails closed unless allow_unknown_license (simulated runs download nothing);
+    a proposal that relies on it lists "license (unknown, accepted for a simulated run)"."""
+    catalog = {catalog_key(k): v for k, v in (catalog or {}).items()}
     reasons: list[str] = []
     text = f"{hyp.statement} {hyp.testable_prediction}"
 
-    def reject(rs: list[str]) -> Proposal:
-        return Proposal(hypothesis_id=hyp.id, status="rejected", rejection_reasons=rs,
-                        research_question=hyp.testable_prediction or hyp.statement)
+    def reject(rs: list[str]) -> ProposalRejection:
+        return ProposalRejection(hypothesis_id=hyp.id, reasons=rs)
 
     # Role hint: "X improves Y over/than/versus Z" -> X is the method, Z the baseline.
     parts = re.split(r"\b(?:over|than|versus|vs\.?|compared (?:to|with)|beats)\b",
@@ -130,7 +139,7 @@ def build_proposal(hyp: Hypothesis, kb, resources: Resources,
     graph = kb.graph
     dom = kb_domains(graph)
     papers = papers_by_concept(graph)
-    info = lambda ds: catalog.get(dom["dataset"][ds].lower(), DatasetInfo())  # noqa: E731
+    info = lambda ds: catalog.get(catalog_key(dom["dataset"][ds]), DatasetInfo())  # noqa: E731
     shared = lambda a, b: bool(papers.get(a, set()) & papers.get(b, set()))   # noqa: E731
     budget = resources.compute_budget_gpu_hours
 
@@ -142,6 +151,8 @@ def build_proposal(hyp: Hypothesis, kb, resources: Resources,
             reasons.append(f"{label}: removed all {before} candidate {var}s")
 
     allowed = {l.lower() for l in resources.licenses_allowed}
+    if allow_unknown_license:
+        allowed.add(UNKNOWN_LICENSE)
     prune("dataset", lambda d: info(d).license.lower() in allowed, "license")
     prune("dataset", lambda d: info(d).gpu_hours <= budget, "compute budget")
     prune("dataset", lambda d: not info(d).sensitive or info(d).ethics_approved, "ethics")
@@ -195,21 +206,26 @@ def build_proposal(hyp: Hypothesis, kb, resources: Resources,
 
     d, m, b, mt = (dom["dataset"][sol["dataset"]], dom["method"][sol["method"]],
                    dom["method"][sol["baseline"]], dom["metric"][sol["metric"]])
+    license_note = ("license (unknown, accepted for a simulated run)"
+                    if info(sol["dataset"]).license.lower() == UNKNOWN_LICENSE else "license")
     return Proposal(
-        hypothesis_id=hyp.id, status="active",
+        id=f"PR-{hyp.id}", hypothesis_id=hyp.id,
         research_question=hyp.testable_prediction or hyp.statement,
         dataset=d, method=m, baselines=[b], metric=mt,
-        higher_is_better=not (_tokens(mt) & LOWER_IS_BETTER),
+        higher_is_better=not (_tokens(mt) & set(LOWER_IS_BETTER)),
         setting=f"{MIN_SEEDS} seeds on {d}",
         est_compute_gpu_hours=run_cost(sol["dataset"]),
         constraint_report=ConstraintReport(
-            satisfied=["novelty", "license", "compute", "ethics", "compatibility", "testability"],
+            satisfied=["novelty", license_note, "compute", "ethics", "compatibility", "testability"],
             violated=[]),
     )
 
 
-def build_proposals(hyps, kb, resources, catalog=None) -> tuple[list[Proposal], list[Proposal]]:
-    """Returns (accepted, rejected). Rejected ones carry rejection_reasons for Module C."""
-    out = [build_proposal(h, kb, resources, catalog) for h in hyps]
-    return ([p for p in out if p.status == "active"],
-            [p for p in out if p.status == "rejected"])
+def build_proposals(hyps, kb, resources, catalog=None, allow_unknown_license=False
+                    ) -> tuple[list[Proposal], list[ProposalRejection]]:
+    """Returns (accepted, rejected) as the orchestrator contract expects (INTEGRATION.md).
+    catalog None means config.DATASET_CATALOG."""
+    catalog = default_catalog() if catalog is None else catalog
+    out = [build_proposal(h, kb, resources, catalog, allow_unknown_license) for h in hyps]
+    return ([p for p in out if isinstance(p, Proposal)],
+            [p for p in out if isinstance(p, ProposalRejection)])

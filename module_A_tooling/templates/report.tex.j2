@@ -1,0 +1,232 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{array,booktabs,longtable,tabularx,enumitem,xcolor}
+\usepackage[hidelinks]{hyperref}
+\setlist{itemsep=1pt,topsep=3pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+\newcommand{\ledgertag}[1]{\textsf{\small[#1]}}
+\newcommand{\prelim}{\textcolor{orange!80!black}{\textbf{PRELIMINARY}}}
+
+\title{\VAR{request.topic|tex}}
+\author{Multi-Agent Research Laboratory (automated report)\\\small Request \VAR{request.id|tex}}
+\date{\VAR{today}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\BLOCK{if selected}
+The lab's leading hypothesis is \textbf{\VAR{selected.id}}: \emph{\VAR{(hyp_sections[0].statement)|tex}}
+\BLOCK{if top_belief}
+Its estimated probability of being supported is \VAR{top_belief.mean|num} (90\% credible interval
+[\VAR{top_belief.ci_low|num}, \VAR{top_belief.ci_high|num}], evidence weight \VAR{top_belief.total_weight|num}).
+\BLOCK{if top_belief.preliminary}
+This result is \prelim: the evidence is too thin or too mixed to treat it as settled.
+\BLOCK{endif}
+\BLOCK{endif}
+\BLOCK{else}
+No hypothesis passed the constraint solver, so no experiments were run.
+\BLOCK{endif}
+The run stopped after \VAR{rounds} review round(s) (\VAR{stop_reason|tex}), using \VAR{budget_used|num}
+of \VAR{budget_total|num} budget units. Every statement below comes from the evidence ledger and keeps its tag
+(\ledgertag{fact}, \ledgertag{hypothesis}, \ledgertag{assumption}, \ledgertag{speculation}) and its sources.
+\BLOCK{if mode == "simulated"}
+\textbf{All experiment results in this report are simulated}, not measured.
+\BLOCK{endif}
+\end{abstract}
+
+\section{Request and setup}
+\begin{itemize}
+  \item \textbf{Topic:} \VAR{request.topic|tex}
+  \item \textbf{Seed papers:} \VAR{request.seed_papers|join(", ")|tex}
+  \item \textbf{Literature budget:} max papers \VAR{request.budget.max_papers if request.budget.max_papers is not none else "auto"},
+        depth \VAR{request.budget.max_depth}, fan-out \VAR{request.budget.fanout_per_node}
+  \item \textbf{Resources:} \VAR{request.resources.compute_budget_gpu_hours|num(1)} GPU hours,
+        licenses \VAR{request.resources.licenses_allowed|join(", ")|tex}
+  \item \textbf{Experiments:} \VAR{mode}
+  \item \textbf{Models by role:} \BLOCK{for role, model in roles}\VAR{role|tex} = \VAR{model|tex}\BLOCK{if not loop.last}; \BLOCK{endif}\BLOCK{endfor}
+\end{itemize}
+
+\BLOCK{if kb}
+\section{Knowledge base}
+The knowledge base holds \VAR{kb.n_papers} papers found by best-first search over the citation graph from the
+seeds, connected by \VAR{kb.n_cites} citation edges and \VAR{kb.n_similar} mutual-kNN similarity edges.
+\begin{itemize}
+  \item \textbf{Seeds:} \BLOCK{for p in kb.seeds}\VAR{p.paper_id}: \emph{\VAR{p.title|tex}} (\VAR{p.year or "n.d."})\BLOCK{if not loop.last}; \BLOCK{endif}\BLOCK{endfor}
+  \item \textbf{Main datasets:} \VAR{kb.top.dataset|join(", ")|tex}
+  \item \textbf{Main methods:} \VAR{kb.top.method|join(", ")|tex}
+  \item \textbf{Main metrics:} \VAR{kb.top.metric|join(", ")|tex}
+\end{itemize}
+\BLOCK{endif}
+\BLOCK{if general_claims}
+\subsection*{Findings about the literature}
+\BLOCK{for tag, title, items in general_claims}
+\paragraph{\VAR{title}}
+\begin{itemize}
+\BLOCK{for c in items}
+  \item \ledgertag{\VAR{tag}} \VAR{c.claim|tex}\BLOCK{if c.sources} \hfill{\small(\VAR{c.sources|join(", ")})}\BLOCK{endif}
+
+\BLOCK{endfor}
+\end{itemize}
+\BLOCK{endfor}
+\BLOCK{endif}
+
+\section{Hypotheses}
+\BLOCK{if gaps}
+Module C mined \VAR{gaps|length} research gaps from the knowledge base and developed the most promising ones
+into hypotheses through a researcher/critic discussion. Hypotheses are ranked by the lower bound of their
+credible interval, so thinly evidenced ones do not rank on a high mean alone.
+\BLOCK{endif}
+
+\begin{longtable}{@{}p{0.6cm}p{7.4cm}p{1.1cm}p{1.4cm}p{3.6cm}@{}}
+\toprule
+ID & Statement & Score & CSP & Belief (90\% CI) \\
+\midrule
+\endhead
+\BLOCK{for r in hyp_rows}
+\VAR{r.id}\BLOCK{if r.selected}$^\ast$\BLOCK{endif} & \VAR{r.statement|tex} & \VAR{r.score|num} & \VAR{r.csp} &
+\BLOCK{if r.belief}\VAR{r.belief.mean|num} [\VAR{r.belief.ci_low|num}, \VAR{r.belief.ci_high|num}]\BLOCK{if r.belief.preliminary} \prelim\BLOCK{endif}\BLOCK{else}-\BLOCK{endif} \\
+\BLOCK{endfor}
+\bottomrule
+\end{longtable}
+{\small $^\ast$ selected for experiments.}
+
+\BLOCK{for s in hyp_sections}
+\subsection{\VAR{s.h.id}\BLOCK{if s.selected} (selected)\BLOCK{endif}\BLOCK{if s.preliminary and s.belief} -- \prelim\BLOCK{endif}}
+\textbf{Statement.} \VAR{s.statement|tex}
+
+\textbf{Testable prediction.} \VAR{s.prediction|tex}
+
+\BLOCK{if s.rationale}\textbf{Rationale.} \VAR{s.rationale|tex}
+
+\BLOCK{endif}
+\BLOCK{if s.belief}
+\textbf{Belief.} Beta($\alpha$=\VAR{s.belief.alpha|num}, $\beta$=\VAR{s.belief.beta|num}): mean \VAR{s.belief.mean|num},
+90\% CI [\VAR{s.belief.ci_low|num}, \VAR{s.belief.ci_high|num}], evidence weight \VAR{s.belief.total_weight|num}.
+
+\BLOCK{endif}
+\BLOCK{if s.proposal}
+\textbf{Proposal \VAR{s.proposal.id|tex}.} Test \emph{\VAR{s.proposal.method|tex}} against
+\VAR{s.proposal.baselines|join(", ")|tex} on \VAR{s.proposal.dataset|tex}, metric \VAR{s.proposal.metric|tex}
+(\VAR{"higher" if s.proposal.higher_is_better else "lower"} is better).
+Constraints satisfied: \VAR{s.proposal.constraint_report.satisfied|join(", ")|tex}.
+
+\BLOCK{elif s.rejection}
+\textbf{Rejected by the constraint solver:} \VAR{s.rejection.reasons|join("; ")|tex}.
+
+\BLOCK{endif}
+\BLOCK{for tag, title, items in s.claims}
+\paragraph{\VAR{title}}
+\begin{itemize}
+\BLOCK{for c in items}
+  \item \ledgertag{\VAR{tag}} \VAR{c.claim|tex}\BLOCK{if c.sources} \hfill{\small(\VAR{c.sources|join(", ")})}\BLOCK{endif}
+
+\BLOCK{endfor}
+\end{itemize}
+\BLOCK{endfor}
+\BLOCK{endfor}
+
+\section{Experiments}
+\BLOCK{if experiments}
+Per seed, the method and the baseline are paired; the table shows the mean paired gain (sign flipped when lower is
+better) with its 90\% t-interval. An interval above zero supports the hypothesis; a failed run is not evidence.
+
+\begin{longtable}{@{}p{0.8cm}p{1.6cm}p{0.9cm}p{1.2cm}p{1.6cm}p{3.2cm}p{4.2cm}@{}}
+\toprule
+Run & Kind & Task & Status & Mean gain & 90\% CI & Note \\
+\midrule
+\endhead
+\BLOCK{for x in experiments}
+\VAR{x.r.id} & \VAR{x.r.kind} & \VAR{x.r.task_id or "-"} & \VAR{x.r.status} &
+\BLOCK{if x.interval}\VAR{x.interval[0]|signed} & [\VAR{x.interval[1]|signed}, \VAR{x.interval[2]|signed}]\BLOCK{else}- & -\BLOCK{endif} &
+\VAR{(x.r.error or (x.r.mode ~ ", " ~ x.r.seeds|length|string ~ " seeds"))|tex} \\
+\BLOCK{endfor}
+\bottomrule
+\end{longtable}
+\BLOCK{else}
+No experiments were run.
+\BLOCK{endif}
+
+\section{Peer review}
+\BLOCK{for x in reviews}
+\subsection*{Review \VAR{x.rv.id} -- overall \VAR{x.rv.scores.get("overall", 0)|num(1)}/10}
+\BLOCK{if x.strengths}\textbf{Strengths.}
+\begin{itemize}\BLOCK{for s in x.strengths}\item \VAR{s|tex}
+\BLOCK{endfor}\end{itemize}
+\BLOCK{endif}
+\BLOCK{if x.weaknesses}\textbf{Weaknesses.}
+\begin{itemize}\BLOCK{for w in x.weaknesses}\item \VAR{w|tex}
+\BLOCK{endfor}\end{itemize}
+\BLOCK{endif}
+\BLOCK{if x.rv.revision_tasks}\textbf{Revision tasks.}
+\begin{itemize}\BLOCK{for t in x.rv.revision_tasks}\item \VAR{t.id} [\VAR{t.type|tex}, \VAR{t.severity}] \VAR{t.text|tex}
+\BLOCK{endfor}\end{itemize}
+\BLOCK{endif}
+\BLOCK{if x.rv.closed_task_ids}Closed: \VAR{x.rv.closed_task_ids|join(", ")}.\BLOCK{endif}
+
+\BLOCK{else}
+No reviews were written.
+\BLOCK{endfor}
+\textbf{Open tasks at the end:} \BLOCK{if open_tasks}\BLOCK{for t in open_tasks}\VAR{t.id} [\VAR{t.type|tex}, \VAR{t.severity}] \VAR{t.text|tex}\BLOCK{if not loop.last}; \BLOCK{endif}\BLOCK{endfor}\BLOCK{else}none\BLOCK{endif}.
+
+\section{Research controller}
+\BLOCK{if rl}
+Each round a LinUCB contextual bandit (trained on the LabSim process simulator) chose the action type from the
+allowed ones (masked by the workflow tracker); the target is the most severe open task of that type.
+
+\begin{longtable}{@{}p{0.9cm}p{2.6cm}p{1.2cm}p{1.1cm}p{1.3cm}p{8cm}@{}}
+\toprule
+Round & Action & Target & Cost & Reward & Allowed \\
+\midrule
+\endhead
+\BLOCK{for s in rl}
+\VAR{s.round} & \VAR{s.action.type|tex} & \VAR{s.action.target_id or "-"} & \VAR{s.cost|num} &
+\BLOCK{if s.reward is not none}\VAR{s.reward|signed(3)}\BLOCK{else}-\BLOCK{endif} & \VAR{s.allowed|join(", ")|tex} \\
+\BLOCK{endfor}
+\bottomrule
+\end{longtable}
+\BLOCK{else}
+The controller made no decision in this run.
+\BLOCK{endif}
+
+\section{Report integrity}
+\BLOCK{if removed}
+\textbf{Citation check:} \VAR{removed|length} citation(s) not found in the knowledge base or the run's experiments were
+removed: \BLOCK{for id, where in removed}\VAR{id|tex} (in \VAR{where|tex})\BLOCK{if not loop.last}, \BLOCK{endif}\BLOCK{endfor}.
+\BLOCK{else}
+\textbf{Citation check:} every cited paper and experiment exists in this run.
+\BLOCK{endif}
+
+\BLOCK{if softened}
+\textbf{Preliminary rule:} \VAR{softened|length} word(s) presenting a preliminary result as settled were softened:
+\BLOCK{for w, where in softened}``\VAR{w|tex}'' (in \VAR{where|tex})\BLOCK{if not loop.last}, \BLOCK{endif}\BLOCK{endfor}.
+\BLOCK{else}
+\textbf{Preliminary rule:} no claim about a preliminary hypothesis was worded as settled.
+\BLOCK{endif}
+
+\BLOCK{if usage}
+\textbf{Model usage.}
+\begin{longtable}{@{}p{3.5cm}p{2.5cm}rrrr@{}}
+\toprule
+Role & Model & Calls & Cached & Tokens in & Tokens out \\
+\midrule
+\BLOCK{for u in usage}
+\VAR{u.role|tex} & \VAR{u.model|tex} & \VAR{u.calls} & \VAR{u.cached} & \VAR{u.input_tokens} & \VAR{u.output_tokens} \\
+\BLOCK{endfor}
+\bottomrule
+\end{longtable}
+\BLOCK{endif}
+
+\BLOCK{if references}
+\section*{References}
+\begin{description}[leftmargin=1.2cm,style=nextline]
+\BLOCK{for p in references}
+  \item[\VAR{p.paper_id}] \VAR{p.title|tex}. \BLOCK{if p.venue}\emph{\VAR{p.venue|tex}}, \BLOCK{endif}\VAR{p.year or "n.d."}.\BLOCK{if p.arxiv_id} arXiv:\VAR{p.arxiv_id|tex}.\BLOCK{endif}\BLOCK{if p.doi} DOI: \VAR{p.doi|tex}.\BLOCK{endif}
+
+\BLOCK{endfor}
+\end{description}
+\BLOCK{endif}
+\end{document}
