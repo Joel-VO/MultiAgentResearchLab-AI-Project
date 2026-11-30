@@ -1,3 +1,4 @@
+import importlib.util
 import io
 import shutil
 import tempfile
@@ -208,6 +209,7 @@ class PdfTextTests(unittest.TestCase):
         self.assertIn("pdf_reader_fallback", [x["code"] for x in w])
         self.assertEqual(status, "ok")                                       # one minor alone is not enough
 
+    @unittest.skipUnless(importlib.util.find_spec("reportlab"), "reportlab (test-only) is not installed")
     def test_real_pdf_through_default_reader(self):
         pages, reader = ft.read_pdf_pages(make_pdf())
         ex = extract_pdf_text(pages, reader)

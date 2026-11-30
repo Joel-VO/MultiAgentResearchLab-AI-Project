@@ -210,14 +210,14 @@ class StepTests(unittest.TestCase):
         seed["is_seed"] = True
         stub = new_paper(title="Protein folding in cells", abstract="Cells.", s2_id="R1", authors=["Bob Roe"], year=2019)
         atomic_write_json(self.tmp / "seeds.json", {"seeds": [{"input": "x", "status": "resolved", "paper": seed, "flags": []}]})
-        atomic_write_json(self.tmp / "references.json", {"stubs": {stub["key"]: stub},
+        atomic_write_json(self.tmp / "discovery.json", {"stubs": {stub["key"]: stub},
                           "edges": [{"source": seed["key"], "target": stub["key"], "kind": "cites"}]})
         (self.tmp / "canonical_papers.json").unlink()
         self.assertEqual(run_dedupe_step(self.m).status, "done")
         self.assertEqual(run_embed_step(self.m, "translation", self.embedder).status, "done")
         self.assertEqual(read_json(self.tmp / "ids.json"), ["P1", "P2"])
         # change upstream: embedding must become stale automatically
-        atomic_write_json(self.tmp / "references.json", {"stubs": {}, "edges": []})
+        atomic_write_json(self.tmp / "discovery.json", {"stubs": {}, "edges": []})
         self.assertEqual(run_dedupe_step(self.m).status, "done")
         self.assertEqual(run_embed_step(self.m, "translation", self.embedder).status, "done")
         self.assertEqual(read_json(self.tmp / "ids.json"), ["P1"])

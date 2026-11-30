@@ -163,7 +163,7 @@ class StepTests(unittest.TestCase):
         self.pub = paper(doi="10.1000/pub", year=2021, s2_id="PUB")
         self.other = paper(title="Unrelated Paper About Graph Networks", s2_id="O", authors=("Z Zed",))
         atomic_write_json(self.tmp / "seeds.json", seeds_of(self.seed))
-        atomic_write_json(self.tmp / "references.json", refs_of(
+        atomic_write_json(self.tmp / "discovery.json", refs_of(
             [self.pub, self.other], [(self.seed["key"], self.pub["key"]), (self.seed["key"], self.other["key"])]))
 
     def tearDown(self):
@@ -188,7 +188,7 @@ class StepTests(unittest.TestCase):
 
     def test_changed_reference_input_reruns(self):
         run_dedupe_step(self.m)
-        atomic_write_json(self.tmp / "references.json", refs_of([self.other]))
+        atomic_write_json(self.tmp / "discovery.json", refs_of([self.other]))
         self.assertEqual(run_dedupe_step(self.m).status, "done")
 
     def test_rerun_after_simulated_crash_is_identical(self):
@@ -199,7 +199,7 @@ class StepTests(unittest.TestCase):
         self.assertEqual(before, {n: hash_path(self.tmp / n) for n in before})
 
     def test_needs_earlier_steps(self):
-        (self.tmp / "references.json").unlink()
+        (self.tmp / "discovery.json").unlink()
         with self.assertRaises(MissingInputError):
             run_dedupe_step(self.m)
 

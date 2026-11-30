@@ -54,7 +54,16 @@ def conflict_ledger_entries(conflicts):
             for c in conflicts]
 
 
-def run_module_b(request, run_id=DEFAULT_RUN_ID, client=None, root=None) -> ModuleBResult:
+def request_run_id(request) -> str:
+    """The run folder of a request: its own id (ResearchRequest.id, or "id" in a dict), else DEFAULT_RUN_ID.
+    One folder per request, so two topics never overwrite each other's files."""
+    rid = request.get("id") if isinstance(request, dict) else getattr(request, "id", None)
+    return str(rid) if rid else DEFAULT_RUN_ID
+
+
+def run_module_b(request, run_id=None, client=None, root=None) -> ModuleBResult:
+    """run_id None = request_run_id(request), i.e. runs/<request id>/."""
+    run_id = run_id or request_run_id(request)
     client = client or LLMClient()
 
     run_b0(request, run_id, root=root)

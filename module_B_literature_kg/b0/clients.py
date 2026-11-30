@@ -33,7 +33,8 @@ except ImportError:                            # pragma: no cover
 
 from module_A_tooling.config import (ARXIV_API_URL, ARXIV_MIN_INTERVAL_SECONDS, REQUEST_TIMEOUT_SECONDS,
                     RETRY_BACKOFF_FACTOR, RETRY_BASE_SECONDS, RETRY_MAX_ATTEMPTS,
-                    S2_API_KEY, S2_BASE_URL, S2_MIN_INTERVAL_SECONDS,
+                    S2_API_KEY, S2_BASE_URL, S2_MIN_INTERVAL_SECONDS, S2_RETRY_BASE_SECONDS,
+                    S2_RETRY_MAX_ATTEMPTS,
                     S2_NOT_FOUND_TTL_SECONDS, S2_REFERENCES_PAGE_SIZE, USER_AGENT)
 from .manifest import atomic_write_text
 
@@ -223,7 +224,8 @@ class S2Client:
             return self.session.get(S2_BASE_URL + path, params=params, headers=headers,
                                     timeout=REQUEST_TIMEOUT_SECONDS)
 
-        resp = call_with_retry(send, what=f"Semantic Scholar {path}", sleep=self._sleep)
+        resp = call_with_retry(send, what=f"Semantic Scholar {path}", sleep=self._sleep,
+                               max_attempts=S2_RETRY_MAX_ATTEMPTS, base=S2_RETRY_BASE_SECONDS)
         self.raw.save(kind, key, resp.text if isinstance(getattr(resp, "text", None), str) else "")
         return resp.json()
 

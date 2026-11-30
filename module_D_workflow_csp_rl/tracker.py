@@ -4,7 +4,11 @@ Functions return partial LabState updates, suitable for the existing upsert
 reducers. The caller executes nodes and reports actual success/failure.
 """
 from math import isfinite
-from schemas import ACTION_TYPES, LabState, Task
+from typing import Any, Mapping
+
+from module_A_tooling.schemas import ACTION_TYPES, Task
+
+LabState = Mapping[str, Any]      # the orchestrator's LabState (a dict); only .get() is used here
 
 
 def _tasks(state: LabState) -> dict[str, Task]:

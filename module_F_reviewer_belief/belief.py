@@ -4,21 +4,23 @@ Module F.1: Belief model
 Beta-Bernoulli belief per hypothesis (DESIGN.md Module F.1).
 
     experiment_evidence(result)        ExperimentResult -> Evidence (no LLM)
+    candidate_paper_ids(h, kb, ...)    which papers to label for a hypothesis
     literature_evidence(h, paper, ...) paper + LLM label  -> Evidence (quote-checked)
     compute_belief(h_id, evidence)     list[Evidence]     -> BeliefState
     rank(beliefs)                      highest ci_low first
 """
 import math
-from typing import Literal, Optional
+import re
+from typing import Iterable, Literal, Optional
 
 from pydantic import BaseModel
 from scipy import stats
 
-from config import C_REF, CI_WIDTH_MAX, GENERATOR_MODEL, LLM_RETRIES, MIN_WEIGHT, REF_SEEDS
-from module_A_tooling.local_llm_inference import OllamaClient, llm_structured
+from module_A_tooling.config import BELIEF_K_CLOSEST, C_REF, CI_WIDTH_MAX, MIN_WEIGHT, REF_SEEDS
+from module_A_tooling.llm_client import LLMClient, LLMConfigError, llm_structured
 from module_A_tooling.schemas import (BeliefState, Evidence, EvidenceLabel, ExperimentResult,
                                       Hypothesis, Proposal)
-from module_B_literature_kg.interface import PaperMeta, PaperReview
+from module_B_literature_kg.interface import Conflict, PaperMeta, PaperReview
 
 TYPE_W = {"direct": 1.0, "indirect": 0.3}
 
@@ -135,34 +137,62 @@ def reliability(paper: PaperMeta) -> float:
     return 0.5 * venue + 0.5 * cites
 
 
+def _name(text: str) -> str:
+    """Same normalisation as the KB's concept nodes ("Truthful-QA" == "truthful qa"), so names from the
+    paper reviews and from the proposal (which comes from KB nodes) can match."""
+    text = re.sub(r"[_/ -]+", " ", text.casefold().replace("&", " and "))
+    return " ".join(re.sub(r"[^a-z0-9 .]", "", text).split())
+
+
 def similarity(review: Optional[PaperReview], proposal: Optional[Proposal]) -> float:
-    """Jaccard overlap of the paper's setting with the proposal's. 0.5 when either is missing."""
+    """Jaccard overlap of the paper's setting with the proposal's (normalised names). 0.5 when either is missing."""
     if review is None or proposal is None:
         return 0.5
-    paper = {x.lower() for x in review.datasets + review.metrics + review.methods}
-    prop = {x.lower() for x in [proposal.dataset, proposal.metric, proposal.method, *proposal.baselines]}
+    paper = {_name(x) for x in review.datasets + review.metrics + review.methods} - {""}
+    prop = {_name(x) for x in [proposal.dataset, proposal.metric, proposal.method, *proposal.baselines]} - {""}
     union = paper | prop
     return len(paper & prop) / len(union) if union else 0.0
+
+
+def candidate_paper_ids(hypothesis: Hypothesis, kb, conflicts: Iterable[Conflict] = (),
+                        k: int = BELIEF_K_CLOSEST, exclude: Iterable[str] = ()) -> list[str]:
+    """DESIGN F.1 step 1: the hypothesis's supporting papers, plus the k KB papers closest to its statement,
+    plus both papers of any conflict touching those candidates (so contradicting work is not missed).
+    kb is an opened KnowledgeBase; closest_to_text needs it opened with embed_fn (skipped otherwise)."""
+    valid = set(kb.ids)
+    ids = [p for p in hypothesis.supporting_paper_ids if p in valid]
+    try:
+        ids += [sp.paper_id for sp in kb.closest_to_text(hypothesis.statement, k)]
+    except RuntimeError:                       # KB opened without embed_fn
+        pass
+    for c in conflicts:
+        if set(c.paper_ids) & set(ids):
+            ids += [p for p in c.paper_ids if p in valid]
+    skip = set(exclude)
+    return [p for p in dict.fromkeys(ids) if p not in skip]
 
 
 def literature_evidence(hypothesis: Hypothesis,
                         paper: PaperMeta,
                         review: Optional[PaperReview] = None,
                         proposal: Optional[Proposal] = None,
-                        client: Optional[OllamaClient] = None) -> Optional[Evidence]:
+                        client: Optional[LLMClient] = None) -> Optional[Evidence]:
     """
-    Labels one paper against one hypothesis with the generator model.
+    Labels one paper against one hypothesis (LLM role "evidence_label", temperature 0).
     Returns None if the LLM fails or its quote is not found in the abstract.
+    A paper without an abstract cannot pass the quote check, so it is skipped without a call.
     """
-    client = client or OllamaClient(model=GENERATOR_MODEL, think=False)
+    if not (paper.abstract or "").strip():
+        return None
     prompt = (f"Hypothesis: {hypothesis.statement}\n\n"
               f"Paper title: {paper.title}\n"
               f"Abstract: {paper.abstract}\n"
               + (f"Method: {review.method}\nDatasets: {', '.join(review.datasets)}\n" if review else ""))
     try:
-        draft = llm_structured(prompt, LabelDraft, client, system=LABEL_SYSTEM,
-                               retries=LLM_RETRIES, temperature=0, num_predict=300)
+        draft = llm_structured(LABEL_SYSTEM, prompt, LabelDraft, role="evidence_label", client=client)
         label = EvidenceLabel(direction=draft.direction, type=draft.type, quote=draft.quote)
+    except LLMConfigError:
+        raise                                   # server or model unusable: stop the run, don't hide it
     except Exception as e:
         print(f"[Module F] label failed for {paper.paper_id}: {type(e).__name__}")
         return None

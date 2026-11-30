@@ -48,26 +48,29 @@ D’s workflow tracker gates which step may run at any time. A’s tooling suppo
 
 - **Inference APIs:** Ollama (local) and Groq (hosted).
 
-- **Models by role** (names to be filled in):
+- **Models by role.** Modules ask for a *role*; `config.LLM_ROLES` maps each role to a model. With `GROQ_API_KEY` set, the roles in `config.GROQ_ROLES` move to Groq; without it everything runs locally.
 
-| **Role**                                                               | **Used by**                                                                                        | **Provider** | **Model**              |
-|:-----------------------------------------------------------------------|:---------------------------------------------------------------------------------------------------|:-------------|:-----------------------|
-| Generator / agent model                                                | C (researcher and critic agents), B (paper review, conflict check), F (literature evidence labels) | Ollama       | *Qwen3-8B*             |
-| Experimenter model                                                     | E (experiment design, config filling)                                                              | Ollama       | *Qwen3-8B*             |
-| Reviewer model (larger, ideally a different family from the generator) | F (reviewer)                                                                                       | Groq         | *Qwen3-26B/Llama3-70B* |
-| Embedding model (one model for topic and papers)                       | B                                                                                                  | Local        | *TBD*                  |
+| **Role**                                                               | **Used by**                                                                                        | **Provider**                     | **Model**                                  |
+|:-----------------------------------------------------------------------|:---------------------------------------------------------------------------------------------------|:---------------------------------|:-------------------------------------------|
+| Generator / agent model                                                | C (researcher, critic, lead and revision agents), F (literature evidence labels)                   | Groq if keyed, else Ollama       | *Llama-3.3-70B* / *Qwen3-8B*               |
+| Paper review and conflict check                                        | B                                                                                                  | Ollama                           | *Qwen3-8B*                                 |
+| Experimenter model                                                     | E (experiment design text)                                                                         | Ollama                           | *Qwen3-8B*                                 |
+| Reviewer model (larger, ideally a different family from the generator) | F (reviewer)                                                                                       | Groq if keyed, else Ollama       | *Llama-3.3-70B* / *Qwen3-8B*               |
+| Embedding model (one model for topic and papers)                       | B (and C, D, F through `embed_fn`)                                                                 | Local (sentence-transformers)    | *BAAI/bge-m3*                              |
 
-- **Structured output:** every LLM call goes through the Module A client, which validates against a Pydantic schema and retries up to 2 times. Thinking mode is disabled for structured calls where the model supports it.
+- **Structured output:** every LLM call goes through the Module A client (`llm_structured(system, prompt, schema, role=...)`; Module B calls `LLMClient.call` directly), which caches answers in SQLite, validates against a Pydantic schema and retries up to 2 times; HTTP 429 waits for `Retry-After`. Thinking mode is disabled for structured calls where the model supports it. Servers that cannot enforce a JSON schema get the schema in the prompt.
 
 - **Storage:** networkx graph saved as GraphML/JSON, embeddings as `.npy`, API responses and LLM outputs cached in SQLite.
 
-- **Config:** provider, model names, budgets, and thresholds as constants at the top of a single `config.py`.
+- **Config:** provider, model names, budgets, and thresholds as constants in one file, `module_A_tooling/config.py` (the root `config.py` re-exports it). API keys come from the environment or a `.env` file.
+
+- **Interfaces:** a Streamlit page (`app.py`) takes the research direction and seed papers and returns the report (PDF and LaTeX); the command line (`python -m module_A_tooling.orchestrator`) runs the same graph.
 
 # 3. Shared Types
 
 All modules use these types. Every module returns its payload plus a list of `LedgerEntry` items, which Module A appends to the ledger.
 
-The Pydantic versions in `module_A_tooling/schemas.py` are the source of truth; the blocks here and in the Appendix mirror them. Modules E and F already use it; the other modules move their types in during integration (paper types still live in `module_B_literature_kg/interface.py`).
+The Pydantic versions in `module_A_tooling/schemas.py` are the source of truth; the blocks here and in the Appendix mirror them. Every module imports from it (the root `schemas.py` only re-exports). Paper types live in `module_B_literature_kg/interface.py`. The implemented graph state is `LabState` in `module_A_tooling/orchestrator.py`; `INTEGRATION.md` lists which node writes which key.
 
 ```
 class LedgerEntry:
@@ -125,7 +128,9 @@ class LabState:                    # LangGraph state
 
 **Output (interfaces):** see the Appendix (Module A).
 
-**Report generation.** The report is assembled from the ledger, not written freely. Each claim keeps its tag (fact, hypothesis, assumption, speculation) and its source IDs. Hypotheses whose belief state is marked `preliminary` cannot be described as established. Every citation passes through `check_citations`, and invalid ones are removed and logged.
+**Report generation.** The report is assembled from the ledger, not written freely. Each claim keeps its tag (fact, hypothesis, assumption, speculation) and its source IDs. Hypotheses whose belief state is marked `preliminary` cannot be described as settled: blocked words (`config.BLOCKED_WORDS_PRELIMINARY`) in their claims are softened and logged. Every citation passes through `check_citations`, and invalid ones are removed and logged. The report is a LaTeX document rendered with Jinja2 (`module_A_tooling/report.py`, `templates/report.tex.j2`) and compiled to PDF with `latexmk`; all model-written text is escaped.
+
+**Ledger.** `module_A_tooling/ledger.py` builds the entries each node appends: C (hypotheses, assumptions), D (proposals, rejections, the unverified-license assumption), F (each literature label with its verified quote; the belief after every update), E (each run's paired gain and interval, or its failure; the simulation assumption), F.Reviewer (weaknesses as speculation or assumption), D.RL (each decision).
 
 ## Module B: Literature, Knowledge Base, and Conflict Detection
 
@@ -195,7 +200,7 @@ Conflicts are written to the ledger. Both papers of a conflict are added to the 
 
     - `future_work` fields from the paper reviews.
 
-2.  **Multi-agent discussion:** `N_AGENTS` researcher and critic agents (generator model) discuss the gaps over `K_ITERATIONS` rounds and produce `Z_HYPOTHESES` hypotheses. Critics challenge novelty and unsupported claims each round.
+2.  **Multi-agent discussion:** `N_AGENTS` researcher and critic agents (generator model; half are critics) discuss the gaps over `K_ITERATIONS` rounds and produce `Z_HYPOTHESES` hypotheses. Critics challenge novelty and unsupported claims each round; a lead agent synthesises the final candidates per gap. Only the `C_MAX_GAPS` most promising gaps are discussed (one per source first, most topic-relevant first), so a run costs about `C_MAX_GAPS · (N_AGENTS · K_ITERATIONS + 1)` calls (27 with the defaults 3 gaps, 4 agents, 2 rounds). Agents see the KB's method/dataset/metric vocabulary so their hypotheses can be turned into proposals by D.CSP. `revise_hypothesis` rewrites one hypothesis for the RL action of the same name.
 
 3.  **Scoring:** a hand-weighted score  
     `score = w_n`$\cdot$`novelty + w_e`$\cdot$`evidence_support + w_f`$\cdot$`feasibility + w_j`$\cdot$`llm_judge`  
@@ -284,7 +289,11 @@ The simulated review score is a hand-written function of state, for example `bas
 
 The training loop is in the Appendix (Module D).
 
-**Deployment.** The trained weights are frozen and used in the real LangGraph loop with a lower `alpha` (less exploration). Optionally, `update` keeps running on real rewards from the real reviewer; with only a handful of real steps this matters little.
+**Deployment.** The trained weights (`module_D_workflow_csp_rl/linucb_weights.npz`, written by `train_rl.py`) are used in the real LangGraph loop with a lower `alpha` (`RL_ALPHA_DEPLOY`). `update` keeps running on real rewards (`RL_ONLINE_UPDATE`); the reward of a decision is computed at the next controller step, after its effect has been reviewed. Action costs (`ACTION_COSTS`) and reward weights (`RL_REWARD_WEIGHTS`) are in config.
+
+**Implementation.** `rl_controller.py` (featurize, LinUCB, target rule, reward, baselines), `labsim.py` (LabSim and the six scenario families), `train_rl.py` (training and held-out comparison). In the real loop the controller turns each action into a D.1 `Task` (preconditions such as `proposal_ready` and `open_task:<type>`, `est_cost`); `allowed_actions` is the mask. A failed run is re-queued once with a reduced batch size, then masked.
+
+**Result (3000 training episodes, 600 held-out scenarios, `rl_eval.json`).** Mean cumulative reward: LinUCB 0.84, largest-expected-gain 0.73, cheapest-first 0.70, reviewer-order 0.70, random 0.70; LinUCB spends 0.42 budget units against 0.66 for largest-gain. The final belief points the right way in 89% of episodes for LinUCB and 86-91% for the baselines, so the gain is cheaper uncertainty reduction rather than more accurate conclusions; the reward design (not the bandit) is what to revisit if accuracy matters more.
 
 **Evaluation.**
 
@@ -441,7 +450,7 @@ The `compute_belief` function that implements this rule is in the Appendix (Modu
 
 **Implementation.** The reviewer model (larger, ideally a different family from the generator) runs once per loop round. Every weakness must reference a ledger entry or state that it is an assumption. Revision tasks go to Module D’s RL controller, and their `type` and `severity` fields are what the controller counts.
 
-**Code layout (Module F).** `module_F_reviewer_belief/belief.py` (F.1: `compute_belief`, `experiment_evidence`, `literature_evidence`, `rank`) and `module_F_reviewer_belief/reviewer.py` (F.2: `review`). All LLM calls go through `llm_structured` in Module A's client with an Ollama JSON schema, reasoning disabled, temperature 0 and up to 2 retries. The reviewer model fills a draft; task IDs (`T1`, `T2`, ...) are assigned in code, scores are clamped to 0–10, and a task is also closed when a successful run was made for it. If the model keeps failing, a rule-based review is returned so the loop never stops at the reviewer. Models are set in `config.py` (currently Ollama for both roles; Groq comes later).
+**Code layout (Module F).** `module_F_reviewer_belief/belief.py` (F.1: `compute_belief`, `experiment_evidence`, `literature_evidence`, `rank`) and `module_F_reviewer_belief/reviewer.py` (F.2: `review`). All LLM calls go through `llm_structured` in Module A's client (roles `evidence_label` and `reviewer`), with a JSON schema, reasoning disabled, temperature 0 and up to 2 retries. `candidate_paper_ids` selects the literature to label (supporting papers, closest KB papers, conflict partners). The reviewer model reads the hypothesis's ledger excerpt and fills a draft; task IDs (`T1`, `T2`, ...) are assigned in code and never reused within a run, scores are clamped to 0–10, and a task is also closed when a successful run was made for it. If the model keeps failing, a rule-based review is returned so the loop never stops at the reviewer. Both roles run on Groq when `GROQ_API_KEY` is set, otherwise on the local model.
 
 # 5. Data Flow: Text and Numbers
 
@@ -482,15 +491,20 @@ Everything lives in `LabState`. Each node reads the keys it needs and writes its
 
 ```
 START → B → C → D.CSP → F.Belief(rank) → E → F.Reviewer → D.RL
-D.RL → {E, F.Belief, B, C}   (conditional edge on the chosen action)
-D.RL → A.Report → END        (on stop condition)
+D.RL → {E, F.read_paper, C.revise, D.address_comment}   (conditional edge on the chosen action) → F.Reviewer
+D.RL → A.Report → END                                    (on stop condition)
+D.CSP → A.Report                                         (no hypothesis passed the CSP)
 ```
 
-- Every node reads from and writes to `LabState`.
+- Every node reads from and writes to `LabState` and appends to the ledger.
 
-- Every node routes through D’s tracker before running, so preconditions are always checked.
+- Every action the controller chooses is a D.1 tracker task: its preconditions and cost are checked before it starts, and its success or failure is recorded (failed runs are re-queued once).
 
-- The dataset-permission gate pauses the graph with `interrupt` and resumes on the user’s answer.
+- The reviewer is skipped when the last action produced nothing new.
+
+- A SQLite checkpointer (`runs/<id>/checkpoints.db`) lets a crashed run resume.
+
+- The dataset-permission gate (pause with `interrupt`, resume on the user's answer) is needed only for real runs and is not built yet.
 
 # 7. Worked Example
 
@@ -769,9 +783,11 @@ Citations are checked against the KB, and the word “established” is blocked 
 
 1.  **The preliminary threshold is nearly unreachable.** With a mean around 0.7, a 90% CI width of 0.4 needs α + β ≈ 13–15, i.e. roughly 11–13 units of evidence weight. The example run reached 3.7. As configured, almost every short run ends “preliminary”. Options: tune `CI_WIDTH_MAX` on the evaluation scenarios, or accept that most runs end as preliminary.
 
-2.  **Own experiments weigh only 0.6** with `REF_SEEDS = 5`, less than one strong paper (P1 = 0.675). Setting `REF_SEEDS = 3` would give each 3-seed experiment weight 1.0, which is the recommended change since these are direct tests in the proposal’s exact setting.
+2.  **Own experiments weigh only 0.6** with `REF_SEEDS = 5`, less than one strong paper (P1 = 0.675). Setting `REF_SEEDS = 3` would give each 3-seed experiment weight 1.0, which is the recommended change since these are direct tests in the proposal’s exact setting. *Applied: `REF_SEEDS = 3`.*
 
-3.  **The reviewer runs even when nothing changed** (round 2 of the example, after a failed run). Calling the reviewer only when there are new results would save calls to the most expensive model.
+3.  **The reviewer runs even when nothing changed** (round 2 of the example, after a failed run). Calling the reviewer only when there are new results would save calls to the most expensive model. *Applied: the reviewer is skipped after an action that produced no new evidence.*
+
+4.  **Small knowledge bases make D.CSP drift from the hypothesis** (found in the first live run, 10 papers). Each dataset or metric name appears in about one paper, so the compatibility constraints ("metric fits dataset", "baseline runs on dataset", both via co-occurrence in a paper) can exclude the dataset and baseline the hypothesis names and pick others. Options: a larger `max_papers`, relaxing co-occurrence to the KB neighbourhood, or ranking values named in the hypothesis first with a soft penalty instead of a hard constraint.
 
 # 10. Appendix: Pseudocode and Interfaces by Module
 

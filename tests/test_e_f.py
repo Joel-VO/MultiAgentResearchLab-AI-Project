@@ -10,18 +10,7 @@ from module_E_experimenter.samples import (HYPOTHESIS, PAPER_REVIEWS, PAPERS, PR
 from module_F_reviewer_belief.belief import (compute_belief, experiment_evidence,
                                              literature_evidence, rank, reliability, similarity)
 from module_F_reviewer_belief.reviewer import review
-
-
-class FakeClient:
-    """Stands in for OllamaClient: returns the given replies in order."""
-
-    def __init__(self, *replies):
-        self.replies = list(replies)
-        self.calls = 0
-
-    def generate(self, user_prompt, system_prompt=None, format=None, **options):
-        self.calls += 1
-        return self.replies.pop(0) if self.replies else ""
+from tests.llm_fakes import fake_llm as FakeClient    # Module A LLMClient with canned replies
 
 
 def result(diffs, kind="main", status="ok", rid="E1"):
@@ -65,10 +54,18 @@ def test_failed_run():
 
 def test_llm_design_and_fallback():
     r = run_experiment(PROPOSAL, HYPOTHESIS, sim=SimParams(p_fail=0.0),
-                       client=FakeClient("Run the verifier on TruthfulQA."))
+                       client=FakeClient(json.dumps({"design": "Run the verifier on TruthfulQA."})))
     assert r.design == "Run the verifier on TruthfulQA."
     r = run_experiment(PROPOSAL, HYPOTHESIS, sim=SimParams(p_fail=0.0), client=FakeClient(""))
-    assert "TruthfulQA" in r.design      # empty LLM reply -> template
+    assert "TruthfulQA" in r.design      # unusable LLM reply -> template
+
+
+def test_lower_is_better_metric_flips_simulated_gain():
+    proposal = PROPOSAL.model_copy(update={"metric": "perplexity", "higher_is_better": False})
+    r = run_experiment(proposal, HYPOTHESIS, sim=SimParams(p_fail=0.0, noise=0.001), use_llm=False)
+    assert r.higher_is_better is False
+    assert all(m < b for m, b in zip(r.metrics["perplexity"], r.baseline_metrics["perplexity"]))
+    assert experiment_evidence(r).direction == "support"   # lower perplexity supports the hypothesis
 
 
 # --------------------------------------------------------------------------- Module F.1
@@ -124,7 +121,7 @@ def test_literature_label_quote_check():
 def test_literature_label_retries_then_gives_up():
     client = FakeClient("not json", "still not json", "{}")
     assert literature_evidence(HYPOTHESIS, PAPERS[0], client=client) is None
-    assert client.calls == 3                                     # 1 try + 2 retries
+    assert client.provider.calls == 3                            # 1 try + 2 retries
 
 
 # --------------------------------------------------------------------------- Module F.2
@@ -147,6 +144,20 @@ def test_review_from_llm():
     assert rv.closed_task_ids == ["T1", "T3"]                    # T1 from the run, T99 unknown
     assert rv.revision_tasks[0].id == "T4"                       # next free ID after open T1-T3
     assert rv.scores["overall"] == 10.0                          # clamped to 0-10
+
+
+def test_review_never_reuses_a_closed_task_id():
+    # T1-T4 were issued earlier and are all closed now: the new task must not become T1 again
+    draft = {"strengths": [], "weaknesses": [], "questions": [], "closed_task_ids": [],
+             "new_tasks": [{"text": "Analyse errors", "type": "analysis", "severity": "minor"}],
+             "scores": {"novelty": 5, "soundness": 5, "evidence": 5, "clarity": 5, "overall": 5}}
+    belief = compute_belief("H1", [])
+    rv = review(HYPOTHESIS, PROPOSAL, [], belief, open_tasks=[], client=FakeClient(json.dumps(draft)),
+                used_task_ids=["T1", "T2", "T3", "T4"])
+    assert [t.id for t in rv.revision_tasks] == ["T5"]
+    rv = review(HYPOTHESIS, PROPOSAL, [], belief, open_tasks=[], client=FakeClient("garbage"),
+                used_task_ids=["T1"])                            # rule-based fallback obeys it too
+    assert [t.id for t in rv.revision_tasks] == ["T2"]
 
 
 def test_review_fallback_on_bad_llm():

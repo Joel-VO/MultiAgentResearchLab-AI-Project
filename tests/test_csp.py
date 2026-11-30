@@ -13,7 +13,7 @@ import networkx as nx
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # lets `python tests/test_csp.py` work
 from module_D_workflow_csp_rl.csp import (DatasetInfo, build_proposal, build_proposals,  # noqa: E402
                                           kb_domains, relevance)
-from schemas import Hypothesis, Resources  # noqa: E402
+from module_A_tooling.schemas import Hypothesis, Proposal, ProposalRejection, Resources  # noqa: E402
 
 H1_TEXT = ("A separate retrieval-grounded verifier agent improves factual accuracy "
            "over self-verification")
@@ -62,7 +62,11 @@ def catalog(**over):  # GPU hours per dataset; a run also costs 2 x 0.5 for meth
 
 
 def rejected(p):
-    return p.status == "rejected"
+    return isinstance(p, ProposalRejection)
+
+
+def accepted(p):
+    return isinstance(p, Proposal)
 
 
 # ---------------------------------------------------------------- helpers
@@ -82,7 +86,7 @@ def test_kb_domains_reads_concept_layer_only():
 # ---------------------------------------------------------------- happy path
 def test_accepts_feasible_hypothesis_with_correct_roles():
     p = build_proposal(hyp(), make_kb(), resources(), catalog())
-    assert p.status == "active" and p.rejection_reasons == []
+    assert accepted(p)
     assert (p.method, p.baselines, p.metric) == ("verifier agent", ["self-verification"], "accuracy")
     assert p.dataset == "TruthfulQA"            # cheapest of the equally relevant datasets
     assert p.constraint_report.violated == []
@@ -101,14 +105,13 @@ def test_lower_is_better_metric_is_flagged():
 def test_baseline_never_equals_method():
     p = build_proposal(hyp(statement="verifier agent verifier agent accuracy"), make_kb(),
                        resources(), catalog())
-    assert p.status == "active" and p.method != p.baselines[0]
+    assert accepted(p) and p.method != p.baselines[0]
 
 
 # ---------------------------------------------------------------- scenario: closely related prior work
 def test_rejects_duplicate_of_existing_paper():
     p = build_proposal(hyp(), make_kb(sim=0.93), resources(), catalog())
-    assert rejected(p) and p.rejection_reasons[0].startswith("novelty")
-    assert p.dataset is None and p.method is None
+    assert rejected(p) and p.reasons[0].startswith("novelty")
 
 
 def test_novelty_boundary_is_inclusive_at_threshold():
@@ -119,7 +122,7 @@ def test_novelty_boundary_is_inclusive_at_threshold():
 # ---------------------------------------------------------------- scenario: limited resources
 def test_tight_budget_rejects_with_compute_reason():
     p = build_proposal(hyp(), make_kb(), resources(gpu_hours=0.5), catalog())
-    assert rejected(p) and any("compute budget" in x for x in p.rejection_reasons)
+    assert rejected(p) and any("compute budget" in x for x in p.reasons)
 
 
 def test_budget_forces_cheaper_dataset():
@@ -127,13 +130,13 @@ def test_budget_forces_cheaper_dataset():
     g = make_graph(extra_edges=[("P3", "has_method", "method:self-verification")])
     cat = catalog(truthfulqa=DatasetInfo("apache-2.0", 4.0), hotpotqa=DatasetInfo("cc-by-4.0", 2.0))
     p = build_proposal(hyp(), make_kb(graph=g), resources(gpu_hours=3.5), cat)
-    assert p.status == "active" and p.dataset == "HotpotQA"
+    assert accepted(p) and p.dataset == "HotpotQA"
 
 
 def test_rejects_when_only_affordable_dataset_cannot_run_the_baseline():
     cat = catalog(truthfulqa=DatasetInfo("apache-2.0", 4.0), hotpotqa=DatasetInfo("cc-by-4.0", 2.0))
     p = build_proposal(hyp(), make_kb(), resources(gpu_hours=3.5), cat)
-    assert rejected(p) and any("baseline runs on dataset" in x for x in p.rejection_reasons)
+    assert rejected(p) and any("baseline runs on dataset" in x for x in p.reasons)
 
 
 def test_budget_checks_full_run_cost_not_just_dataset():
@@ -145,17 +148,17 @@ def test_budget_checks_full_run_cost_not_just_dataset():
 # ---------------------------------------------------------------- licensing and ethics
 def test_disallowed_license_rejects():
     p = build_proposal(hyp(), make_kb(), resources(licenses=("mit",)), catalog())
-    assert rejected(p) and any("license" in x for x in p.rejection_reasons)
+    assert rejected(p) and any("license" in x for x in p.reasons)
 
 
 def test_unknown_dataset_license_fails_closed():
     p = build_proposal(hyp(), make_kb(), resources(), catalog=None)
-    assert rejected(p) and any("license" in x for x in p.rejection_reasons)
+    assert rejected(p) and any("license" in x for x in p.reasons)
 
 
 def test_license_match_is_case_insensitive():
     p = build_proposal(hyp(), make_kb(), resources(licenses=("Apache-2.0", "CC-BY-4.0")), catalog())
-    assert p.status == "active"
+    assert accepted(p)
 
 
 def test_sensitive_dataset_needs_ethics_clearance():
@@ -163,16 +166,16 @@ def test_sensitive_dataset_needs_ethics_clearance():
                    extra_edges=[("P1", "has_dataset", "dataset:medrecords")])
     cat = catalog(medrecords=DatasetInfo("apache-2.0", 0.1, sensitive=True))
     p = build_proposal(hyp(), make_kb(graph=g), resources(), cat)
-    assert p.status == "active" and p.dataset != "MedRecords"
+    assert accepted(p) and p.dataset != "MedRecords"
     cat["medrecords"] = DatasetInfo("apache-2.0", 0.1, sensitive=True, ethics_approved=True)
-    assert build_proposal(hyp(), make_kb(graph=g), resources(), cat).status == "active"
+    assert accepted(build_proposal(hyp(), make_kb(graph=g), resources(), cat))
 
 
 # ---------------------------------------------------------------- compatibility / testability
 def test_untestable_hypothesis_rejected():
     p = build_proposal(hyp(statement="Quantum annealing improves QA", pred=""), make_kb(),
                        resources(), catalog())
-    assert rejected(p) and any("testability" in x for x in p.rejection_reasons)
+    assert rejected(p) and any("testability" in x for x in p.reasons)
 
 
 def test_metric_must_co_occur_with_dataset():
@@ -180,7 +183,7 @@ def test_metric_must_co_occur_with_dataset():
     g.remove_edges_from([(u, v, k) for u, v, k, d in list(g.edges(keys=True, data=True))
                          if d["kind"] == "has_metric"])
     p = build_proposal(hyp(), make_kb(graph=g), resources(), catalog())
-    assert rejected(p) and any("metric fits dataset" in x for x in p.rejection_reasons)
+    assert rejected(p) and any("metric fits dataset" in x for x in p.reasons)
 
 
 def test_baseline_must_run_on_chosen_dataset_and_is_pinned_by_the_hypothesis():
@@ -188,21 +191,31 @@ def test_baseline_must_run_on_chosen_dataset_and_is_pinned_by_the_hypothesis():
     # self-verification as the baseline, so the solver must fall back to TruthfulQA.
     cat = catalog(truthfulqa=DatasetInfo("apache-2.0", 2.5), hotpotqa=DatasetInfo("cc-by-4.0", 0.5))
     p = build_proposal(hyp(), make_kb(), resources(gpu_hours=5.0), cat)
-    assert p.status == "active" and p.dataset == "TruthfulQA"
+    assert accepted(p) and p.dataset == "TruthfulQA"
     assert p.baselines == ["self-verification"]
 
 
 def test_empty_kb_domains_reject_with_reason():
     p = build_proposal(hyp(), make_kb(graph=nx.MultiDiGraph()), resources(), catalog())
-    assert rejected(p) and p.rejection_reasons
+    assert rejected(p) and p.reasons
 
 
 # ---------------------------------------------------------------- batch API
+def test_unknown_license_can_be_accepted_for_simulated_runs():
+    p = build_proposal(hyp(), make_kb(), resources(), catalog=None, allow_unknown_license=True)
+    assert accepted(p) and "license (unknown, accepted for a simulated run)" in p.constraint_report.satisfied
+
+
+def test_build_proposals_defaults_to_the_config_catalog():
+    ok, bad = build_proposals([hyp()], make_kb(), resources(licenses=("apache-2.0",)))
+    assert [p.dataset for p in ok] == ["TruthfulQA"] and not bad   # truthfulqa is apache-2.0 in config
+
+
 def test_build_proposals_splits_accepted_and_rejected():
     hs = [hyp("H1"), hyp("H9", statement="Quantum annealing improves QA", pred="")]
     ok, bad = build_proposals(hs, make_kb(), resources(), catalog())
     assert [p.hypothesis_id for p in ok] == ["H1"]
-    assert [p.hypothesis_id for p in bad] == ["H9"] and bad[0].rejection_reasons
+    assert [p.hypothesis_id for p in bad] == ["H9"] and bad[0].reasons
 
 
 def test_is_deterministic_apart_from_the_generated_id():
@@ -216,7 +229,7 @@ def test_is_deterministic_apart_from_the_generated_id():
 def _real_b_graph():
     """Graph made by Module B's own build_graph(), not a hand-written fake."""
     import numpy as np
-    from module_B_literature_kg.b3_graph import build_graph
+    from module_B_literature_kg.b3.b3_graph import build_graph
     papers = [{"paper_id": f"P{i}", "title": f"paper {i}"} for i in range(1, 5)]
     emb = np.random.default_rng(0).normal(size=(4, 8))
     rev = lambda pid, **kw: {"paper_id": pid, **kw}  # noqa: E731
@@ -234,7 +247,7 @@ def test_works_on_graph_built_by_module_b():
     # so the catalog is keyed by that normalised name.
     cat = {"truthfulqa": DatasetInfo("apache-2.0", 1.5), "hotpotqa": DatasetInfo("cc-by-4.0", 2.0)}
     p = build_proposal(hyp(), make_kb(graph=_real_b_graph()), resources(), cat)
-    assert p.status == "active"
+    assert accepted(p)
     assert (p.dataset, p.method, p.baselines, p.metric) == (
         "truthfulqa", "verifier agent", ["self verification"], "accuracy")
 

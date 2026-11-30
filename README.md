@@ -43,26 +43,69 @@ Given a request such as *"Improve the factual reliability of question answering 
 
 ## Getting started
 
-Prerequisites: Python, [Ollama](https://ollama.com) running locally, and a [Groq](https://console.groq.com/docs/models) API key.
+Prerequisites: Python 3.12, [Ollama](https://ollama.com), a TeX installation with `latexmk` (for the PDF report;
+without it you get the `.tex` source). Optional: a [Groq](https://console.groq.com/docs/models) API key and a
+[Semantic Scholar](https://www.semanticscholar.org/product/api) API key.
 
 ```bash
-python3.12 -m venv venv # use python3.12 as packages are more stable and support is guaranteed
-source venv/bin/activate
-pip install -r requirements.txt # Be in the appropriate directory
+python3.12 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+bash install.sh          # pulls qwen3:8b, downloads the BGE-M3 embedding model, checks the optional tools
 ```
 
-After full integration of the project, the following must be run
+Start Ollama with a context at least as large as `config.LLM_MODELS[...]["context_tokens"]` (Ollama silently
+cuts longer prompts). For qwen3:8b on an 8 GB GPU:
+
 ```bash
-bash install.sh
+OLLAMA_CONTEXT_LENGTH=16384 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 ollama serve
 ```
 
-Models, budgets and thresholds are constants at the top of `config.py`.
-
-Modules E and F can be run on their own (from the repo root, with the venv active):
+API keys go in the environment or in a `.env` file at the repo root (gitignored, loaded by `config.py`):
 
 ```bash
-python3 -m tests.test_e_f            # offline unit tests, no Ollama needed
-python3 -m tests.test_ef_standalone  # live demo on the DESIGN.md Section 7 example (needs Ollama)
+GROQ_API_KEY=...   # optional: moves the reviewer, hypothesis agents and evidence labels to Groq (LAB_USE_GROQ=0 keeps all local)
+S2_API_KEY=...     # optional but recommended: without it Semantic Scholar rate-limits title search (HTTP 429);
+                   # give seed papers as arXiv IDs or DOIs in that case
+```
+
+All settings (models by role, budgets, thresholds) are constants in `module_A_tooling/config.py`
+(the root `config.py` re-exports them).
+
+## Running
+
+**Web UI** (research direction + seed papers in, PDF/LaTeX report out):
+
+```bash
+streamlit run app.py
+```
+
+**Command line** (same graph):
+
+```bash
+python -m module_A_tooling.orchestrator --topic "Improve the factual reliability of question answering with a verification agent" \
+    --seed 2309.11495 --seed 2303.17651 --max-papers 20 --max-rounds 3
+```
+
+Each run writes to `module_A_tooling/runs/<request id>/`: Module B's files (KB, reviews, graph, conflicts),
+`checkpoints.db` (LangGraph checkpoint; re-running with `--request-id <id>` resumes a crashed run) and
+`report/report.pdf` + `report/report.tex`. A 20-paper run with local models takes roughly 15-40 minutes.
+
+Experiments are **simulated** (`config.EXPERIMENT_MODE`); real runs need Module A's sandbox and dataset gate,
+which are not built yet.
+
+**RL controller.** `module_D_workflow_csp_rl/linucb_weights.npz` is the LinUCB policy trained on the LabSim
+simulator. Retrain and compare with the baselines after changing the reward, costs or LabSim:
+
+```bash
+python -m module_D_workflow_csp_rl.train_rl          # writes linucb_weights.npz and rl_eval.json
+```
+
+**Tests** (offline: no Ollama, internet or embedding model):
+
+```bash
+pytest tests/                       # everything
+pytest tests/test_integration.py    # real C, D, E, F, controller and report; only B and the LLM server faked
+python -m tests.test_ef_standalone  # live demo of E and F on the DESIGN.md Section 7 example (needs Ollama)
 ```
 
 ## Repo layout
@@ -71,12 +114,13 @@ One package per module. Directory names follow `DESIGN.md` (module letter plus m
 
 | Module | Directory | Contents |
 |---|---|---|
-| A | `module_a_tooling/` | shared types, `LabState`, ledger, LLM client, sandbox, dataset gate, citation check, report |
-| B | `module_B_literature_kg_literature_kb/` | citation search, KB graph, paper reviews, conflict detection |
-| C | `module_c_hypothesis/` | gap mining, multi-agent discussion, scoring |
-| D | `module_d_workflow_csp_rl/` | `tracker.py` (D.1), `csp.py` (D.2), `rl_controller.py` and `labsim.py` (D.3) |
-| E | `module_e_experimenter/` | experiment design, runs, simulator, evaluation scenarios |
-| F | `module_f_reviewer_belief/` | `belief.py` (F.1), `reviewer.py` (F.2) |
+| A | `module_A_tooling/` | `schemas.py` (shared types), `config.py`, `llm_client.py` (role-based LLM calls, cache, Groq), `ledger.py`, `orchestrator.py` (LangGraph), `report.py` + `templates/` (LaTeX report) |
+| B | `module_B_literature_kg/` | `module_b.py` (entry point), `b0/` search, dedupe, embeddings; `b2/` paper reviews; `b3/` knowledge graph; `b4/` conflicts; `interface.py` (KB types and queries) |
+| C | `module_C_hypothesis/` | `hypothesizer.py` (gap mining, multi-agent discussion, scoring, revision), `classes.py` (agents) |
+| D | `module_D_workflow_csp_rl/` | `tracker.py` (D.1), `csp.py` (D.2), `rl_controller.py`, `labsim.py`, `train_rl.py` (D.3) |
+| E | `module_E_experimenter/` | `runner.py` (design + simulated runs), `samples.py` |
+| F | `module_F_reviewer_belief/` | `belief.py` (F.1), `reviewer.py` (F.2) |
+| UI | `app.py` | Streamlit front end |
 
 Rules:
 
