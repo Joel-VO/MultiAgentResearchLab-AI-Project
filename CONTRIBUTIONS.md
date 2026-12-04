@@ -109,9 +109,33 @@ allowed to choose.
 
 ## Abhishek Dubey
 
-**D.2, constraint solver** (`module_D_workflow_csp_rl/csp.py`). Turns a hypothesis into a doable plan
-(dataset, method, baselines, metric) and rejects plans that break limits such as novelty, license, compute or
-compatibility. Wrote its tests (`tests/test_csp.py`) and tests for the graph built by Module B.
+## Abhishek Dubey (A26CS08011)
+
+**D.2, constraint solver** (`module_D_workflow_csp_rl/csp.py`). Turns a hypothesis into a concrete,
+runnable proposal (dataset, method, baseline, metric) or rejects it with clear reasons. It uses no LLM, so
+its answers are repeatable and every rejection can be explained. Main pieces:
+
+- **The constraint problem.** The choices are dataset, metric, method and baseline, and the options come
+  straight from the concept nodes in Module B's knowledge graph. Options that can never work are removed
+  first (disallowed or unknown license, over the GPU-hour budget, sensitive data without ethics clearance,
+  a method unrelated to the hypothesis). A backtracking search then looks for a valid combination.
+- **Rules it enforces.** Novelty (too close to an existing paper means rejected), license, compute budget,
+  ethics, and compatibility: the metric and the baseline must both appear with the chosen dataset in the
+  literature, and the baseline must differ from the method.
+- **Reading the hypothesis.** A sentence like "X improves Y over Z" is split so that X becomes the method
+  and Z the baseline. The best matching options are tried first, so the proposal follows what the
+  hypothesis actually says.
+- **Useful output.** An accepted proposal carries the estimated GPU hours, whether higher or lower metric
+  values are better, and a constraint report. A rejected one carries the reasons that stopped it, which
+  Module C can use to revise the hypothesis.
+- **Checked against the other modules.** Confirmed that it uses the shared types in `schemas.py` and works
+  on graphs built by Module B's own graph builder, and identified what still has to be supplied for real
+  runs (a dataset license and cost catalog, and a text-embedding function for the novelty check).
+
+**Tests** (`tests/test_csp.py`, 22 tests). They cover the project scenarios that apply to this module:
+closely related prior work, limited resources, licensing and ethics, and compatibility. They include the
+exact novelty threshold, a budget that forces a cheaper dataset, and a run on a real graph produced by
+Module B. The tests also caught and fixed a bug where the solver could swap the method and baseline roles.
 
 During integration, the solver's rejections were put in the agreed format and unknown dataset licenses were
 allowed for simulated runs (see `Documentation/Integration.md`).
