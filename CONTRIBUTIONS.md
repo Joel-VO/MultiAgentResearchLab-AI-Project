@@ -107,7 +107,6 @@ so it can be retried. Wrote its tests (`tests/test_tracker.py`) and usage notes
 During integration, the tracker was connected to the loop and now decides which actions the RL controller is
 allowed to choose.
 
-## Abhishek Dubey
 
 ## Abhishek Dubey (A26CS08011)
 
