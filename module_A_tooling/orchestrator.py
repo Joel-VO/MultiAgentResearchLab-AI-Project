@@ -1,5 +1,5 @@
 """
-LangGraph orchestration of Modules A to F (DESIGN.md Section 6).
+LangGraph orchestration of Modules A to F (DESIGN.md Section 6).sys
 
     START → B → C → D.CSP ─(no proposal)────────────────────────────────────────────→ A.report → END
                       └──→ F.Belief → E ──→ F.Reviewer → D.RL ─(stop)──────────────→ A.report

@@ -41,26 +41,42 @@ Given a request such as *"Improve the factual reliability of question answering 
 - **Storage:** networkx graph, NumPy embeddings, SQLite cache
 - **Validation:** Pydantic schemas on every LLM call
 
-## Getting started
+## How to run it (step by step)
 
-Prerequisites: Python 3.12, [Ollama](https://ollama.com), a TeX installation with `latexmk` (for the PDF report;
-without it you get the `.tex` source). Optional: a [Groq](https://console.groq.com/docs/models) API key and a
-[Semantic Scholar](https://www.semanticscholar.org/product/api) API key.
+### Prerequisites
+
+- Python 3.12
+- [Ollama](https://ollama.com), which runs the language model on your machine
+- A TeX installation with `latexmk`, for the PDF report (without it you get only the `.tex` source)
+- Optional: a [Groq](https://console.groq.com/docs/models) API key and a
+  [Semantic Scholar](https://www.semanticscholar.org/product/api) API key
+
+### One-time setup
+
+**Step 1. Get the code.**
 
 ```bash
-python3.12 -m venv venv && source venv/bin/activate
+git clone https://github.com/Joel-VO/MultiAgentResearchLab-AI-Project.git
+cd MultiAgentResearchLab-AI-Project
+```
+
+**Step 2. Create a virtual environment and install the Python packages.**
+
+```bash
+python3.12 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
-bash install.sh          # pulls qwen3:8b, downloads the BGE-M3 embedding model, checks the optional tools
 ```
 
-Start Ollama with a context at least as large as `config.LLM_MODELS[...]["context_tokens"]` (Ollama silently
-cuts longer prompts). For qwen3:8b on an 8 GB GPU:
+**Step 3. Download the models.** This pulls qwen3:8b into Ollama, downloads the BGE-M3 embedding model
+(about 2.2 GB) and checks the optional tools.
 
 ```bash
-OLLAMA_CONTEXT_LENGTH=16384 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 ollama serve
+bash install.sh
 ```
 
-API keys go in the environment or in a `.env` file at the repo root (gitignored, loaded by `config.py`):
+**Step 4 (optional). Add API keys.** Put them in a `.env` file at the repo root (gitignored, loaded by
+`config.py`) or export them in your shell:
 
 ```bash
 GROQ_API_KEY=...   # optional: moves the reviewer, hypothesis agents and evidence labels to Groq (LAB_USE_GROQ=0 keeps all local)
@@ -68,30 +84,57 @@ S2_API_KEY=...     # optional but recommended: without it Semantic Scholar rate-
                    # give seed papers as arXiv IDs or DOIs in that case
 ```
 
-All settings (models by role, budgets, thresholds) are constants in `module_A_tooling/config.py`
-(the root `config.py` re-exports them).
+### Every time you run it
 
-## Running
+**Step 5. Start Ollama in its own terminal and leave it running.** Its context must be at least as large as
+`config.LLM_MODELS[...]["context_tokens"]`, because Ollama silently cuts longer prompts. For qwen3:8b on an
+8 GB GPU:
 
-**Web UI** (research direction + seed papers in, PDF/LaTeX report out):
+```bash
+OLLAMA_CONTEXT_LENGTH=16384 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 ollama serve
+```
+
+**Step 6. In a second terminal, activate the environment.**
+
+```bash
+cd MultiAgentResearchLab-AI-Project
+source venv/bin/activate
+```
+
+**Step 7. Start a run, using either the web UI or the command line.** Both run the same pipeline.
+
+Web UI (research direction and seed papers in, PDF/LaTeX report out). It opens in your browser and checks
+your setup (Ollama, models, keys, LaTeX) before a run:
 
 ```bash
 streamlit run app.py
 ```
 
-**Command line** (same graph):
+Command line:
 
 ```bash
 python -m module_A_tooling.orchestrator --topic "Improve the factual reliability of question answering with a verification agent" \
     --seed 2309.11495 --seed 2303.17651 --max-papers 20 --max-rounds 3
 ```
 
-Each run writes to `module_A_tooling/runs/<request id>/`: Module B's files (KB, reviews, graph, conflicts),
-`checkpoints.db` (LangGraph checkpoint; re-running with `--request-id <id>` resumes a crashed run) and
-`report/report.pdf` + `report/report.tex`. A 20-paper run with local models takes roughly 15-40 minutes.
+For a quick first try, use `--max-papers 5 --max-rounds 1`.
+
+**Step 8. Find the results.** Each run writes to `module_A_tooling/runs/<request id>/`:
+
+- `report/report.pdf` and `report/report.tex`: the final report
+- Module B's files: knowledge base, paper reviews, graph and conflicts
+- `checkpoints.db`: the LangGraph checkpoint. If a run crashes, re-run the same command with
+  `--request-id <id>` to resume it.
+
+A 20-paper run with local models takes roughly 15-40 minutes.
 
 Experiments are **simulated** (`config.EXPERIMENT_MODE`); real runs need Module A's sandbox and dataset gate,
 which are not built yet.
+
+All settings (models by role, budgets, thresholds) are constants in `module_A_tooling/config.py`
+(the root `config.py` re-exports them).
+
+### Other commands
 
 **RL controller.** `module_D_workflow_csp_rl/linucb_weights.npz` is the LinUCB policy trained on the LabSim
 simulator. Retrain and compare with the baselines after changing the reward, costs or LabSim:
