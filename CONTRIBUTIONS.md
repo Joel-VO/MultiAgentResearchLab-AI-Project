@@ -14,7 +14,8 @@ For the rules each module must follow at its hand-off, see `INTEGRATION.md`.
 | Joel Varghese Oommen | Project setup, Modules E and F, integration | repo and design setup, experimenter, belief model, reviewer, orchestrator, ledger, RL controller, report, web app |
 | Hariteja Tatavarthi | Module B (lead), Module A tooling | Module B interface, literature search pipeline, paper reviews, settings, cache, shared LLM client |
 | Likan Kumar Sahoo | Module B | knowledge graph, conflict detection, OpenReview reader |
-| Himprakash Deka | Module C | gap mining, multi-agent hypothesis generation, Module C and D documentation |
+| Himprakash Deka | Module C | multi-agent hypothesis generation |
+| Vikash Kumar Mishra | Module C | gap mining |
 | Vishal Verma | Module D.1 | workflow tracker |
 | Abhishek Dubey | Module D.2 | constraint solver (CSP) |
 | Sumi | Modules E and F | first version of the experimenter and evaluator |
@@ -85,19 +86,16 @@ Built Module B's knowledge graph and conflict detection:
 
 These were later moved into their own sub-folders and connected to the pipeline as part of Module B.
 
-## Himprakash Deka
+## Himprakash Deka (26CS06011)
 
-**Module C, hypothesis generation.** Set up the Module C package, along with the team's naming convention
-(underscores in module folder names). Built the gap miner, which finds open questions in the literature, and
-the multi-agent hypothesizer (`module_C_hypothesis/hypothesizer.py`, `classes.py`), in which researcher and
-critic agents discuss each gap over several rounds and a lead agent writes the final hypotheses.
+**Module C, hypothesis generation.** Set up the Module C package. Built the multi-agent hypothesizer (`module_C_hypothesis/hypothesizer.py`, `classes.py`), in which researcher and critic agents discuss each gap over several rounds and a lead agent writes the final hypotheses, and the other helper functions and classes in the module.
 
-**Documentation.** Wrote `Documentation/Module_C.md` and `Documentation/Module_D.md` (the D.1 tracker), and
-updated the README's setup steps (including the Hugging Face login needed for the embedding model).
+**Documentation.** Wrote `Documentation/Module_C.md` and updated the README's setup steps.
 
-During integration, Module C was adapted to the shared LLM client and data contracts, the number of LLM
-calls per run was reduced, and a hypothesis revision step was added for the loop (see
-`Documentation/Integration.md`).
+During integration, Module C was adapted to the shared LLM client and data contracts, the number of LLM calls per run was reduced, and a hypothesis revision step was added for the loop (see `Documentation/Integration.md`).
+
+## Vikash Kumar Mishra
+**Module C, Gap Miner.** Built the gap miner, which finds open questions in the literature by looking for conflicting claims, future work statements, sparse regions of the knowledge graph, missing combinations of methods, datasets and metrics (`module_C_hypothesis/hypothesizer.py`).
 
 ## Vishal Verma
 
@@ -117,8 +115,6 @@ compatibility. Wrote its tests (`tests/test_csp.py`) and tests for the graph bui
 
 During integration, the solver's rejections were put in the agreed format and unknown dataset licenses were
 allowed for simulated runs (see `Documentation/Integration.md`).
-
-## Vikash Kumar Mishra
 
 ## Sumi (Audit)
 
