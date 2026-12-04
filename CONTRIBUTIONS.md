@@ -118,6 +118,8 @@ compatibility. Wrote its tests (`tests/test_csp.py`) and tests for the graph bui
 During integration, the solver's rejections were put in the agreed format and unknown dataset licenses were
 allowed for simulated runs (see `Documentation/Integration.md`).
 
+## Vikash Kumar Mishra
+
 ## Sumi (Audit)
 
 Wrote the first version of Modules E and F: an experiment runner, an evaluator and a standalone test script.
