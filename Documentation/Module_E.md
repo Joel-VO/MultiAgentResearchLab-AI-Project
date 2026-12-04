@@ -109,3 +109,38 @@ pytest tests/test_e_f.py               # offline tests, no LLM needed
   isolate the claimed effect, are the baselines fair). That pass isn't implemented yet.
 - **No real mode.** `mode="real"` raises `NotImplementedError`. Real runs need Module A's sandbox and dataset
   permission step, plus two or three parameterised experiment scripts that the experimenter fills in.
+
+## Additional Implementation Notes
+
+### ExperimentResult details
+
+The returned `ExperimentResult` also records:
+- `proposal_id` and `hypothesis_id`: IDs of the associated proposal and hypothesis.
+- `mode`: execution mode (`simulated`).
+- `seed_indices`: indices of the seeds used, from `0` to `n_seeds - 1`.
+- `n_samples`: set to `N_SAMPLES` (500). This does not represent 500 seeds or 500 individually generated observations.
+
+Other fields follow the shared schema in `module_A_tooling/schemas.py`.
+
+### Experiment kinds: implementation vs. intent
+
+Although the runner supports `main`, `baseline`, `ablation`, and `analysis` experiment kinds, these currently affect only the result metadata and design prompt.
+
+They do not trigger distinct experimental procedures:
+- `baseline` does not execute a separately selected baseline experiment.
+- `ablation` does not remove any model components.
+- `analysis` does not perform a separate error-analysis procedure.
+
+All kinds currently use the same simulated metric-generation process.
+
+### LLM implementation
+
+When enabled, experiment-design generation uses Module A's `llm_structured()` function with the `experimenter` role and a `DesignDraft` schema. The prompt includes the hypothesis, experiment kind, dataset, method, baselines, metric, seed count, and optional reviewer task.
+
+If the LLM call fails or returns empty text, the runner retains the template-generated design.
+
+### Shared dependencies and integration
+
+Module E uses the shared `Proposal`, `Hypothesis`, `RevisionTask`, and `ExperimentResult` schemas from `module_A_tooling/schemas.py`, along with Module A's shared LLM client and configuration.
+
+Failed-run retries are handled externally by the workflow tracker/controller. Module F consumes eligible experiment results and converts them into evidence for subsequent belief updates.

@@ -182,3 +182,59 @@ python -m tests.test_ef_standalone    # live demo on the DESIGN.md example (need
   `CI_WIDTH_MAX` and `MIN_WEIGHT` need tuning on real runs.
 - **Similarity depends on the proposal matching the hypothesis.** If Module D picks a dataset the hypothesis
   never mentioned, every paper's similarity drops and so does its weight.
+
+## Additional Implementation Notes
+
+### Experiment evidence: implementation details
+
+The `paired_interval()` function has a few important constraints:
+
+- It uses only the first metric in `result.metrics`; multiple metrics are not combined.
+- It requires at least two paired method/baseline values to calculate a t-interval.
+- Failed runs, missing metric data, mismatched array lengths, and insufficient paired values produce no interval and therefore no experiment evidence.
+- The result kind (`baseline` or `ablation`) does not independently change how evidence is calculated.
+
+### Literature evidence: weighting details
+
+The reliability and similarity calculations have the following implementation details:
+
+- **Reliability:** combines venue presence (1.0 when present, 0.6 otherwise) and citation count, with the citation component increasing logarithmically up to `C_REF`.
+- **Similarity:** uses Jaccard overlap between the paper review's methods, datasets and metrics and the proposal's method, dataset, metric and baselines.
+- If either the paper review or proposal is missing, similarity defaults to 0.5. If both exist but have no overlapping settings, similarity is 0.
+
+The LLM-generated explanation (`reason`) is used in the labeling process but is not stored in the resulting `Evidence` object.
+
+### Quote validation and LLM errors
+
+Quote validation checks whether the supplied sentence occurs in the abstract after lowercasing, whitespace normalization and limited punctuation stripping. This verifies the quote's presence, not whether the LLM interpreted the paper correctly.
+
+Papers without abstracts are skipped. Invalid quotes and ordinary labeling errors are logged and discarded, while `LLMConfigError` is re-raised.
+
+### Reviewer: enforced rules vs. prompt instructions
+
+Not every reviewer requirement is independently validated by code.
+
+- Score values are clamped to the 0–10 range.
+- Requested closed-task IDs are accepted only if they belong to currently open tasks.
+- Successful experiments automatically close matching open tasks through their `task_id`.
+- New task IDs are allocated in code, using previously issued IDs supplied through `used_task_ids`.
+
+However, the requested number of strengths and weaknesses, and the requirement that weaknesses reference recorded evidence or explicit assumptions, are prompt instructions rather than independently enforced validation rules.
+
+Callers should supply all previously issued task IDs, including closed tasks, through `used_task_ids` to maintain uniqueness across rounds.
+
+### Additional function reference
+
+| Function | Responsibility |
+|---|---|
+| `evidence_weight()` | Calculates the combined evidence weight. |
+| `addressed_task_ids()` | Identifies open tasks addressed by successful experiments. |
+| `reliability()` | Calculates paper reliability from venue and citation information. |
+| `similarity()` | Measures overlap between paper settings and proposal settings. |
+
+### Additional limitations
+
+- The nearest-paper selection depends on available embeddings. If embedding lookup raises `RuntimeError`, that selection step is skipped.
+- Quote verification establishes textual presence, not factual correctness or relevance.
+- The reviewer does not independently validate all content requirements in its generated review.
+- The Beta distribution uses weighted evidence as a heuristic; its credible interval should not be interpreted as a calibrated measure of real-world hypothesis certainty.
