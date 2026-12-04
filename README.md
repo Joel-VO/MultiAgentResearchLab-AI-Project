@@ -171,6 +171,9 @@ Rules:
 - Keep one module per directory. Sub-parts (D.1, D.2, F.1, ...) are files inside their module, named after the sub-part.
 - If you add code that does not fit an existing module, say so in the PR and add it to `DESIGN.md` rather than creating an unlisted directory.
 
+## Limitations
+* The system as is is deterministic
+
 ## Contributing
 
 ### Keep dependencies and ignored files current
