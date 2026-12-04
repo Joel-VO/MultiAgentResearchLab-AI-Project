@@ -51,16 +51,26 @@ Given a request such as *"Improve the factual reliability of question answering 
 - Optional: a [Groq](https://console.groq.com/docs/models) API key and a
   [Semantic Scholar](https://www.semanticscholar.org/product/api) API key
 
+### Every time you run it
+
+**Step 1. Start Ollama in its own terminal and leave it running.** Its context must be at least as large as
+`config.LLM_MODELS[...]["context_tokens"]`, because Ollama silently cuts longer prompts. For qwen3:8b on an
+8 GB GPU:
+
+```bash
+OLLAMA_CONTEXT_LENGTH=16384 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 ollama serve
+```
+
 ### One-time setup
 
-**Step 1. Get the code.**
+**Step 2. Get the code.**
 
 ```bash
 git clone https://github.com/Joel-VO/MultiAgentResearchLab-AI-Project.git
 cd MultiAgentResearchLab-AI-Project
 ```
 
-**Step 2. Create a virtual environment and install the Python packages.**
+**Step 3. Create a virtual environment and install the Python packages.**
 
 ```bash
 python3.12 -m venv venv
@@ -68,14 +78,21 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-**Step 3. Download the models.** This pulls qwen3:8b into Ollama, downloads the BGE-M3 embedding model
+**Step 4. Login to huggingface.** This is needed to download the BGE-M3 embedding model (about 2.2 GB). If you don't have a Hugging Face account, create one at https://huggingface.co/join. Then run the following command and follow the instructions to log in. The `--force` flag ensures that any existing credentials are overwritten.
+
+```bash
+hf auth login --force
+```
+
+
+**Step 5. Download the models.** This pulls qwen3:8b into Ollama, downloads the BGE-M3 embedding model
 (about 2.2 GB) and checks the optional tools.
 
 ```bash
 bash install.sh
 ```
 
-**Step 4 (optional). Add API keys.** Put them in a `.env` file at the repo root (gitignored, loaded by
+**Step 6 (optional). Add API keys.** Put them in a `.env` file at the repo root (gitignored, loaded by
 `config.py`) or export them in your shell:
 
 ```bash
@@ -86,22 +103,14 @@ S2_API_KEY=...     # optional but recommended: without it Semantic Scholar rate-
 
 ### Every time you run it
 
-**Step 5. Start Ollama in its own terminal and leave it running.** Its context must be at least as large as
-`config.LLM_MODELS[...]["context_tokens"]`, because Ollama silently cuts longer prompts. For qwen3:8b on an
-8 GB GPU:
-
-```bash
-OLLAMA_CONTEXT_LENGTH=16384 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 ollama serve
-```
-
-**Step 6. In a second terminal, activate the environment.**
+**Step 7. In a second terminal, activate the environment.**
 
 ```bash
 cd MultiAgentResearchLab-AI-Project
 source venv/bin/activate
 ```
 
-**Step 7. Start a run, using either the web UI or the command line.** Both run the same pipeline.
+**Step 8. Start a run, using either the web UI or the command line.** Both run the same pipeline.
 
 Web UI (research direction and seed papers in, PDF/LaTeX report out). It opens in your browser and checks
 your setup (Ollama, models, keys, LaTeX) before a run:
@@ -119,7 +128,7 @@ python -m module_A_tooling.orchestrator --topic "Improve the factual reliability
 
 For a quick first try, use `--max-papers 5 --max-rounds 1`.
 
-**Step 8. Find the results.** Each run writes to `module_A_tooling/runs/<request id>/`:
+**Step 9. Find the results.** Each run writes to `module_A_tooling/runs/<request id>/`:
 
 - `report/report.pdf` and `report/report.tex`: the final report
 - Module B's files: knowledge base, paper reviews, graph and conflicts
