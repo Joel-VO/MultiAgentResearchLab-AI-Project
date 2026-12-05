@@ -65,8 +65,9 @@ is now used by every module.
 the seeds, searching outward through citations, removing duplicates, computing embeddings, fetching full
 text and keeping a manifest so steps can resume. Came with a large test suite under `tests/Module_B/`.
 
-**Paper reviews (B2).** Built the structured review of each paper (`b2/`), including its own quote check and
-a tool for comparing models.
+**Paper discovery (B1).** Built the step that decides which papers enter the knowledge base (`module_B_literature_kg/b0/b1_discovery.py`). It follows the seeds' citations best-first, scores every paper for relevance to the topic and the seeds, and keeps the relevant ones inside a fixed paper budget. Every score, including those of rejected papers, is saved in `discovery.json`, so the thresholds can be tuned later without new API calls.
+
+**Paper reviews (B2).** Built the structured review of each paper (`b2/`), including its own quote check and a tool for comparing models. Papers that are not seeds are reviewed from their title and abstract only, while seed papers are reviewed from their full text, cut into sections and read in focused calls.
 
 **Putting Module B together.** Wired the B3 and B4 steps into the pipeline, wrote the single entry point
 `module_b.py`, and adjusted the orchestrator and config for Module B. Also wrote analysis scripts for tuning
