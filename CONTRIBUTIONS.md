@@ -76,7 +76,7 @@ the paper search (`tests/compare_discovery.py`, `tests/run_anchor_weight.py`).
 During integration, Module B was given one run folder per request and configurable retries for Semantic
 Scholar (see `Documentation/Integration.md`).
 
-## Likan Kumar Sahoo (26CS08017)
+## Likan Kumar Sahoo (26CS06017)
 
 Built Module B's knowledge graph and conflict detection:
 
@@ -97,10 +97,10 @@ During integration, Module C was adapted to the shared LLM client and data contr
 
 **Final Presentation** Recorded, Edited and voiced the final presentation for the submission.
 
-## Vikash Kumar Mishra (26CS08013)
+## Vikash Kumar Mishra (26CS06013)
 **Module C, Gap Miner.** Built the gap miner, which finds open questions in the literature by looking for conflicting claims, future work statements, sparse regions of the knowledge graph, missing combinations of methods, datasets and metrics (`module_C_hypothesis/hypothesizer.py`).
 
-## Vishal Verma (26CS08015)
+## Vishal Verma (26CS06015)
 
 **D.1, workflow tracker** (`module_D_workflow_csp_rl/tracker.py`). Decides which steps are allowed to run:
 it checks each task's preconditions and the budget, tracks attempts, and puts a failed task back in the queue
@@ -111,7 +111,7 @@ During integration, the tracker was connected to the loop and now decides which 
 allowed to choose.
 
 
-## Abhishek Dubey (A26CS08011)
+## Abhishek Dubey (A26CS06011)
 
 **D.2, constraint solver** (`module_D_workflow_csp_rl/csp.py`). Turns a hypothesis into a concrete,
 runnable proposal (dataset, method, baseline, metric) or rejects it with clear reasons. It uses no LLM, so
