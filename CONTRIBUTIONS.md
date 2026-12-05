@@ -18,7 +18,7 @@ For the rules each module must follow at its hand-off, see `INTEGRATION.md`.
 | Vikash Kumar Mishra | Module C | gap mining |
 | Vishal Verma | Module D.1 | workflow tracker |
 | Abhishek Dubey | Module D.2 | constraint solver (CSP) |
-| Sumi | Modules E and F | first version of the experimenter and evaluator |
+| Samiksha Mahapatra | Modules E and F | first version of the experimenter and evaluator |
 
 ## Joel Varghese Oommen (A26CS08013)
 
@@ -76,7 +76,7 @@ the paper search (`tests/compare_discovery.py`, `tests/run_anchor_weight.py`).
 During integration, Module B was given one run folder per request and configurable retries for Semantic
 Scholar (see `Documentation/Integration.md`).
 
-## Likan Kumar Sahoo
+## Likan Kumar Sahoo (26CS08017)
 
 Built Module B's knowledge graph and conflict detection:
 
@@ -95,10 +95,12 @@ These were later moved into their own sub-folders and connected to the pipeline 
 
 During integration, Module C was adapted to the shared LLM client and data contracts, the number of LLM calls per run was reduced, and a hypothesis revision step was added for the loop (see `Documentation/Integration.md`).
 
-## Vikash Kumar Mishra
+**Final Presentation** Recorded, Edited and voiced the final presentation for the submission.
+
+## Vikash Kumar Mishra (26CS08013)
 **Module C, Gap Miner.** Built the gap miner, which finds open questions in the literature by looking for conflicting claims, future work statements, sparse regions of the knowledge graph, missing combinations of methods, datasets and metrics (`module_C_hypothesis/hypothesizer.py`).
 
-## Vishal Verma
+## Vishal Verma (26CS08015)
 
 **D.1, workflow tracker** (`module_D_workflow_csp_rl/tracker.py`). Decides which steps are allowed to run:
 it checks each task's preconditions and the budget, tracks attempts, and puts a failed task back in the queue
@@ -140,7 +142,7 @@ Module B. The tests also caught and fixed a bug where the solver could swap the 
 During integration, the solver's rejections were put in the agreed format and unknown dataset licenses were
 allowed for simulated runs (see `Documentation/Integration.md`).
 
-## Sumi (Audit)
+## Samiksha Mahapatra (MS.R, Audit)
 
 Wrote the first version of Modules E and F: an experiment runner, an evaluator and a standalone test script.
 Then added docstrings and moved the tests into the `tests/` folder. This was the starting point for the
